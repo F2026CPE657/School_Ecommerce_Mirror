@@ -32,4 +32,3 @@ Current Automation Flow:
 
 # Known TODOs
 1. Add scripts to package.json to interact with the database (bring up, down, set, and reset)
-2. Make a main script (src and test folders)
