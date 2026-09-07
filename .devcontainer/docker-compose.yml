@@ -1,0 +1,28 @@
+# Docker Compose configuration for the development container setup, including the app and PostgreSQL services.
+# Generated via in-browser Gemini
+version: '3.8'
+
+services:
+  app:
+    image: mcr.microsoft.com/devcontainers/typescript-node:5-24-trixie
+    volumes:
+      - ..:/workspace:cached
+      - ecommerce-node-modules:/workspace/node_modules
+    # Keeps the app container running indefinitely in the background
+    command: /bin/sh -c "while sleep 1000; do :; done"
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: devuser
+      POSTGRES_PASSWORD: devpassword
+      POSTGRES_DB: devdb
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+volumes:
+  ecommerce-node-modules:
+  postgres-data:
