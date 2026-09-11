@@ -1,0 +1,36 @@
+import { Pool } from 'pg';
+
+/**
+ * The slice of `pg.Pool` the routes actually use.
+ *
+ * Depending on this instead of `Pool` lets the tests hand `createApp` a plain
+ * object, so they can exercise the "database is down" path without a database.
+ */
+export interface Db {
+  query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>;
+}
+
+/** A row of the `users` table (see .devcontainer/initdb.sql). */
+export interface User {
+  id: number;
+  email: string;
+  username: string;
+  created_at: Date;
+  updated_at: Date;
+}
+
+/**
+ * Connection settings default to the postgres service in docker-compose.yml.
+ * Override with the standard PG* environment variables (or a .env file).
+ */
+export function createPool(): Pool {
+  return new Pool({
+    host: process.env.PGHOST ?? 'postgres',
+    port: Number(process.env.PGPORT ?? 5432),
+    user: process.env.PGUSER ?? 'devuser',
+    password: process.env.PGPASSWORD ?? 'devpassword',
+    database: process.env.PGDATABASE ?? 'devdb',
+    // Fail fast so /db-health answers "down" promptly instead of hanging.
+    connectionTimeoutMillis: 2_000,
+  });
+}

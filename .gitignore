@@ -1,2 +1,8 @@
 # Ignore local install of dependencies
 node_modules/
+
+# Compiled output
+dist/
+
+# Local environment overrides
+.env

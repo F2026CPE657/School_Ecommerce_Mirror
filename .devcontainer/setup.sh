@@ -3,13 +3,6 @@ set -e
 
 # Generated via in-browser Gemini
 
-# Prevent interactive prompts from halting apt-get
-export DEBIAN_FRONTEND=noninteractive
-
-echo "==> Updating package lists..."
-# Use quiet flags (-y -qq) and retry if apt database is temporarily locked
-sudo apt-get update -y -qq || (sleep 2 && sudo apt-get update -y -qq)
-
 echo "==> Installing PostgreSQL client..."
 sudo apt-get install -y --no-install-recommends postgresql-client
 

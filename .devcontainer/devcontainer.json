@@ -7,7 +7,7 @@
 	"dockerComposeFile": "docker-compose.yml",
 	"service": "app",
 	"workspaceFolder": "/workspace",
-	"postCreateCommand": "bash .devcontainer/setup.sh",
+	"postCreateCommand": "export DEBIAN_FRONTEND=noninteractive && (sudo apt-get update -y -qq || (sleep 2 && sudo apt-get update -y -qq)) && sudo apt install dos2unix && sudo dos2unix .devcontainer/setup.sh && bash .devcontainer/setup.sh",
 		
 	"customizations": {
 		"vscode": {
