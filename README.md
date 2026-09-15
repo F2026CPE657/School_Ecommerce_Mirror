@@ -8,9 +8,25 @@ https://docs.google.com/document/d/1cw_2nKiuHOT51zaknnZM-ZYrbfFHaE__x9PJRyJQZS8/
 ## Test the Database by using these Commands
 `PGPASSWORD=devpassword psql -h postgres -U devuser -d devdb -c "\dt"`
 
-`PGPASSWORD=devpassword psql -h postgres -U devuser -d devdb -c`
+`PGPASSWORD=devpassword psql -h postgres -U devuser -d devdb`
 
 `SELECT * FROM users;`
+
+`INSERT INTO users (email, username) values ('user@example.com', 'newUser');`
+
+## Test the App by using these Commands
+`curl http://localhost:3000/health`
+
+`curl http://localhost:3000/db-health`
+
+`curl http://localhost:3000/users`
+
+## Database npm scripts
+These run from inside the dev container and require a one-time "Dev Containers: Rebuild Container" after pulling this change (they need the `docker-outside-of-docker` feature, which gives this container access to the host's Docker daemon so it can control the sibling `postgres` container).
+
+- `npm run db:up` -- starts the postgres container (no-op if it's already up) and waits until it's accepting connections.
+- `npm run db:down` -- stops the postgres container. The data volume is left intact.
+- `npm run db:reset` -- resets `devdb` back to a clean, freshly-initialized state: brings postgres up if it's down, drops and recreates the `devdb` database, then re-runs `initdb.sql` against it. This resets the database itself rather than wiping the underlying volume (equivalent end result, much faster). A true volume wipe is still possible manually if ever needed -- see the comment at the top of `.devcontainer/scripts/db-reset.sh`.
 
 # Initialization
 The initial automatic setup has three main parts. 
@@ -31,4 +47,3 @@ Current Automation Flow:
 7. Initialize database
 
 # Known TODOs
-1. Add scripts to package.json to interact with the database (bring up, down, set, and reset)
