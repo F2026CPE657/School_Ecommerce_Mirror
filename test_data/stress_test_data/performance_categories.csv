@@ -1,0 +1,65 @@
+id,name,parent_category_id
+1001,Produce,
+1002,Dairy & Eggs,
+1003,Bakery,
+1004,Pantry,
+1005,Beverages,
+1006,Frozen Foods,
+1007,Meat & Seafood,
+1008,Snacks & Candy,
+1009,Household & Cleaning,
+1010,Personal Care,
+1011,Baby & Kids,
+1012,Pet Supplies,
+1013,Fresh Fruit,1001
+1014,Fresh Vegetables,1001
+1015,Organic Produce,1001
+1016,Fresh Herbs & Spices,1001
+1017,Salad Kits,1001
+1018,Milk & Cream,1002
+1019,Cheese,1002
+1020,Yogurt,1002
+1021,Eggs,1002
+1022,Butter & Margarine,1002
+1023,Bread,1003
+1024,Bagels & English Muffins,1003
+1025,Cakes & Pastries,1003
+1026,Tortillas & Flatbreads,1003
+1027,Pasta & Rice,1004
+1028,Canned Goods,1004
+1029,Condiments & Sauces,1004
+1030,Baking Supplies,1004
+1031,Oils & Vinegars,1004
+1032,Cereal & Breakfast,1004
+1033,Soft Drinks,1005
+1034,Coffee & Tea,1005
+1035,Juice,1005
+1036,Bottled Water,1005
+1037,Sports & Energy Drinks,1005
+1038,Frozen Meals,1006
+1039,Frozen Vegetables,1006
+1040,Frozen Desserts,1006
+1041,Frozen Breakfast,1006
+1042,Beef,1007
+1043,Poultry,1007
+1044,Pork,1007
+1045,Seafood,1007
+1046,Deli Meats,1007
+1047,Chips & Pretzels,1008
+1048,Cookies & Crackers,1008
+1049,Candy & Chocolate,1008
+1050,Nuts & Trail Mix,1008
+1051,Laundry,1009
+1052,Paper Products,1009
+1053,Cleaning Supplies,1009
+1054,Trash Bags,1009
+1055,Oral Care,1010
+1056,Hair Care,1010
+1057,Skin Care,1010
+1058,Shaving,1010
+1059,Diapers & Wipes,1011
+1060,Baby Food,1011
+1061,Baby Care,1011
+1062,Dog Food,1012
+1063,Cat Food,1012
+1064,Pet Treats & Toys,1012

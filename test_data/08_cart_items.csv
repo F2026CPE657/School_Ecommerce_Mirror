@@ -1,0 +1,6 @@
+id,cart_id,product_id,quantity,unit_price_snapshot,test_notes
+1,1,5,2,3.99,Baseline item in user 8's persistent cart
+2,2,2,4,1.79,Guest cart item
+3,3,1,3,4.99,"Cart 3 item 1, for total recalculation test"
+4,3,9,1,6.99,"Cart 3 item 2, for total recalculation test"
+5,4,13,2,12.99,Historical item; cart already converted to order 3

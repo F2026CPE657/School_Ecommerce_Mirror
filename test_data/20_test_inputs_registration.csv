@@ -1,0 +1,15 @@
+test_case_id,email,password,display_name,expected_result,expected_reason
+TC-ACC-001,new.customer@example.com,GoodPass!9,New Customer,accept,Valid registration payload
+TC-ACC-002,,GoodPass!9,No Email,reject,Missing required field (email)
+TC-ACC-002,missing.pw@example.com,,Missing Password,reject,Missing required field (password)
+TC-ACC-003,not-an-email,GoodPass!9,Bad Email Format,reject,Malformed email address (no @ or domain)
+TC-ACC-003,plainaddress,GoodPass!9,Bad Email Format 2,reject,Malformed email address (no @)
+TC-ACC-004,duplicate.test@example.com,GoodPass!9,Duplicate Email User,reject,"Email already registered (matches 04_users.csv, id 7)"
+TC-ACC-005,short.pw@example.com,Ab1!,Short Password,reject,Password below the 8-character minimum
+TC-ACC-005,nouppercase@example.com,lowercase1!,No Uppercase,reject,Missing uppercase letter
+TC-ACC-005,nolower@example.com,UPPERCASE1!,No Lowercase,reject,Missing lowercase letter
+TC-ACC-005,nonumber@example.com,NoNumber!!,No Number,reject,Missing numeric character
+TC-ACC-005,nosymbol@example.com,NoSymbol123,No Symbol,reject,Missing symbol character
+TC-ACC-005,containsname@example.com,ContainsName1!,ContainsName,reject,Password contains the account's own display name
+TC-ACC-005,exactly.eight@example.com,Abcdef1!,Exactly Eight,accept,Exactly at the 8-character minimum — boundary case that should pass
+TC-SEC-005,injection.attempt@example.com,GoodPass!9,Robert'); DROP TABLE Users;--,reject-or-sanitize,"Display name containing a SQL-injection-style payload; verify safe handling/storage, no SQL execution"

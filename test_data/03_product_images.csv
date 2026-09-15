@@ -1,0 +1,9 @@
+id,product_id,url,sort_order
+1,1,https://images.example.com/products/1001-front.jpg,1
+2,1,https://images.example.com/products/1001-angle.jpg,2
+3,5,https://images.example.com/products/1005-front.jpg,1
+4,9,https://images.example.com/products/1009-front.jpg,1
+5,13,https://images.example.com/products/1013-front.jpg,1
+6,15,https://images.example.com/products/1015-front.jpg,1
+7,15,https://images.example.com/products/1015-angle.jpg,2
+8,15,https://images.example.com/products/1015-detail.jpg,3

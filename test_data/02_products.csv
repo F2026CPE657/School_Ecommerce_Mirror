@@ -1,0 +1,21 @@
+id,sku,name,description,price,brand,category_id,inventory_count,featured_not_in_srs_schema,test_notes
+1,SKU-1001,Gala Apples (3 lb bag),"Crisp and sweet Gala apples, great for snacking or baking.",4.99,FarmFresh,8,250,true,"Baseline in-stock product; TC-SRCH-001, TC-SRCH-005, TC-CART-001"
+2,SKU-1002,Organic Bananas (bunch),Organic bananas sold by the bunch.,1.79,NatureRipe,8,180,false,Fuzzy-search typo target; TC-SRCH-002
+3,SKU-1003,Baby Spinach (5 oz),Pre-washed baby spinach leaves.,3.49,GreenValley,9,90,false,Standard vegetable listing
+4,SKU-1004,Jalapeño Peppers (per lb),Fresh jalapeño peppers.,2.29,FarmFresh,9,40,false,Unicode/accented-character handling check; TC-SRCH-002 (accent-insensitive match)
+5,SKU-1005,Whole Milk (1 gallon),Vitamin D whole milk.,3.99,DairyPure,10,60,true,Standard dairy product; used in cart_items and orders fixtures
+6,SKU-1006,Kellogg's Corn Flakes (18 oz),Classic corn flakes cereal.,4.29,Kellogg's,4,75,false,Apostrophe-in-name/brand handling check
+7,SKU-1007,Sharp Cheddar Cheese Block (8 oz),Aged sharp cheddar cheese.,5.49,DairyPure,11,0,false,"Out-of-stock product (inventory_count = 0); TC-CART-003 negative case, TC-SRCH-005 availability status"
+8,SKU-1008,Artisan Sourdough Loaf,Freshly baked sourdough bread.,4.75,Bakehouse,12,1,false,Exactly one unit in stock; TC-CART-003 boundary (last-unit purchase)
+9,SKU-1009,Cold Brew Coffee (32 oz),Smooth cold brew concentrate.,6.99,Café Bustelo,14,45,true,Unicode brand name (accented e); encoding check
+10,SKU-1010,Sparkling Water Variety Pack (12-pack),Assorted flavors sparkling water.,5.99,BubbleUp,13,120,false,Standard beverage product
+11,SKU-1011,Frozen Mixed Berries (16 oz),Individually quick-frozen mixed berries.,4.49,NatureRipe,6,55,false,Standard frozen product
+12,SKU-1012,Boneless Chicken Breast (per lb),"Fresh boneless, skinless chicken breast.",3.99,FarmFresh,7,70,false,Standard meat product
+13,SKU-1013,Wild-Caught Salmon Fillet (per lb),Fresh wild-caught salmon fillet.,12.99,OceanCatch,7,25,true,Higher price point; used for price-range filter tests TC-SRCH-004
+14,SKU-1014,Extra Virgin Olive Oil (500 ml),Cold-pressed extra virgin olive oil.,9.99,MediterraFarms,4,65,false,Standard pantry product
+15,SKU-1015,"Premium Gift Basket — Deluxe Assortment of Artisan Cheeses, Crackers, Dried Fruits, Nuts, Chocolates, and a Bottle of Sparkling Cider (Large, 24-Piece)",A large curated gift basket.,49.99,Bakehouse,4,10,false,Long product-name boundary check (>120 characters) for display/validation limits
+16,SKU-1016,Free Sample — Trail Mix (1 oz),Complimentary sample-size trail mix.,0.01,NatureRipe,4,500,false,Minimum-price boundary check (price = $0.01)
+17,SKU-1017,Whole Grain Bread Loaf,Soft whole grain sandwich bread.,3.29,Bakehouse,12,85,false,Standard bakery product
+18,SKU-1018,Greek Yogurt (32 oz tub),Plain whole-milk Greek yogurt.,5.29,DairyPure,10,50,false,Standard dairy product; used with SKU-1005 for combined-filter test TC-SRCH-004
+19,SKU-1019,Ground Coffee — Medium Roast (12 oz),100% Arabica medium roast ground coffee.,7.49,Café Bustelo,14,60,true,Featured product; fuzzy-search pairing with SKU-1009
+20,SKU-1020,"Orange Juice, No Pulp (64 oz)","100% pure-squeezed orange juice, no pulp.",4.59,NatureRipe,5,0,false,Second out-of-stock product; comma-in-name CSV-quoting boundary check

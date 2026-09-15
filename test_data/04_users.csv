@@ -1,0 +1,13 @@
+id,email,password_hash,display_name,email_verified,created_at,test_notes
+1,emma.johnson@example.com,PLACEHOLDER_HASH_REGENERATE_BEFORE_USE,Emma Johnson,true,2026-01-15T09:12:00Z,"Standard verified user; TC-ACC-009, TC-ACC-011..013, TC-ACC-014, TC-ACC-017"
+2,daniel.osei@example.com,PLACEHOLDER_HASH_REGENERATE_BEFORE_USE,Daniel Osei,true,2026-02-02T11:30:00Z,Standard verified user #2; cross-user isolation baseline
+3,unverified.user@example.com,PLACEHOLDER_HASH_REGENERATE_BEFORE_USE,Pat Unverified,false,2026-08-30T18:05:00Z,Unverified account; TC-ACC-007 (restricted privileges pre-verification)
+4,priya.natarajan@example.com,PLACEHOLDER_HASH_REGENERATE_BEFORE_USE,Priya Natarajan,true,2026-03-11T08:45:00Z,"Has two saved addresses; TC-ACC-014, TC-CHK-004"
+5,maria.gonzalez@example.com,PLACEHOLDER_HASH_REGENERATE_BEFORE_USE,Maria Gonzalez,true,2026-04-05T14:20:00Z,"Has multiple past orders in varying statuses; TC-ACC-018, TC-ACC-019, TC-CHK-010/011"
+6,li.wei@example.com,PLACEHOLDER_HASH_REGENERATE_BEFORE_USE,Li Wei,true,2026-05-19T10:00:00Z,"Used for password-reset flow; TC-ACC-015, TC-ACC-016"
+7,duplicate.test@example.com,PLACEHOLDER_HASH_REGENERATE_BEFORE_USE,Existing Account,true,2026-01-01T00:00:00Z,Reuse this email in registration test inputs as the 'already registered' case; TC-ACC-004
+8,jamal.carter@example.com,PLACEHOLDER_HASH_REGENERATE_BEFORE_USE,Jamal Carter,true,2026-06-22T09:15:00Z,"Cart persists across sessions/devices; TC-ACC-017, TC-CART-005"
+9,sofia.rossi@example.com,PLACEHOLDER_HASH_REGENERATE_BEFORE_USE,Sofia Rossi,true,2026-07-02T13:00:00Z,Registered after a prior guest checkout; optional exploratory account-linking case
+10,admin.tester@example.com,PLACEHOLDER_HASH_REGENERATE_BEFORE_USE,Admin Tester,true,2026-01-20T09:00:00Z,Second account used as the attacker/counterpart in IDOR checks; TC-SEC-006
+11,obrien.test@example.com,PLACEHOLDER_HASH_REGENERATE_BEFORE_USE,Sean O'Brien,true,2026-02-14T12:00:00Z,Apostrophe in display name; SQL-injection-adjacent character boundary; TC-SEC-005
+12,long.name.plus.tag+testing@example.co.uk,PLACEHOLDER_HASH_REGENERATE_BEFORE_USE,Long Plus-Addressed Email,true,2026-03-30T15:30:00Z,"Long, plus-addressed, multi-part-TLD email; valid-form boundary counterpart to TC-ACC-003"

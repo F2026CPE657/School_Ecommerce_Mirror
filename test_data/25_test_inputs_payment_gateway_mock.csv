@@ -1,0 +1,5 @@
+test_case_id,scenario,simulated_gateway_response,expected_system_behavior
+TC-INT-001,Successful authorization and capture,status=succeeded; gateway_reference=gw_test_txn_00200,Order is created/confirmed; payment recorded as captured
+TC-INT-002,Card declined,status=declined; decline_code=insufficient_funds,Checkout halted with a clear error; no order or payment is persisted
+TC-INT-002,Gateway timeout,(no response within the configured timeout window),System retries or fails gracefully; no partial order/payment left in an inconsistent state
+TC-INT-004,Email service outage during order confirmation,SMTP/API returns 503,Order still completes; notification is queued for retry or the failure is logged without blocking checkout

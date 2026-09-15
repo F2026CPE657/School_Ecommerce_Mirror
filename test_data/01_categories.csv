@@ -1,0 +1,15 @@
+id,name,parent_category_id
+1,Produce,
+2,Dairy & Eggs,
+3,Bakery,
+4,Pantry,
+5,Beverages,
+6,Frozen Foods,
+7,Meat & Seafood,
+8,Fresh Fruit,1
+9,Fresh Vegetables,1
+10,Milk & Cream,2
+11,Cheese,2
+12,Bread,3
+13,Soft Drinks,5
+14,Coffee & Tea,5

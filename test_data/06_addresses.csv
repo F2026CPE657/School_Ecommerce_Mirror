@@ -1,0 +1,7 @@
+id,user_id,line1,line2,city,region,postal_code,country,test_notes
+1,1,482 Maple Street,,Springfield,IL,62704,US,Primary address for user 1
+2,4,17 Birchwood Ave,Apt 3B,Austin,TX,73301,US,Saved address #1 for user 4; TC-CHK-004
+3,4,900 Congress Ave,Suite 200,Austin,TX,73301,US,Saved address #2 for user 4; multiple saved addresses
+4,5,55 Riverside Drive,,Portland,OR,97201,US,Shipping address for user 5's order history
+5,8,12 Elm Court,,Seattle,WA,98101,US,Shipping address for user 8's persistent-cart scenario
+6,10,1 Independence Way,,Boston,MA,02108,US,Shipping address for IDOR-test counterpart account

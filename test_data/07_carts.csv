@@ -1,0 +1,5 @@
+id,user_id,session_token,status,created_at,test_notes
+1,8,,active,2026-08-20T14:02:00Z,"Authenticated user cart for persistence check; TC-ACC-017, TC-CART-005"
+2,,guest-sess-7f3ac9e1,active,2026-09-01T10:15:00Z,"Guest cart, session-scoped; TC-CART-006"
+3,1,,active,2026-09-05T08:40:00Z,Multi-item cart for real-time pricing recalculation; TC-CART-004
+4,5,,converted,2026-07-10T09:00:00Z,"Converted to order 3 during checkout; verifies cart-clear behavior; TC-CART-009, TC-CART-010"

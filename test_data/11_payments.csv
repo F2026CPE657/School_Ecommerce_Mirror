@@ -1,0 +1,6 @@
+id,order_id,gateway_reference,method,status,amount,test_notes
+1,1,gw_test_txn_00123,credit_card,captured,29.94,Successful payment matching order 1 total; TC-INT-001
+2,2,gw_test_txn_00124,credit_card,authorized,19.02,"Authorized, order still processing; TC-CHK-006"
+3,3,gw_test_txn_00125,paypal,captured,33.05,Alternate payment method coverage; FR-4.5
+4,4,gw_test_txn_00126,credit_card,captured,14.96,Guest-checkout payment; TC-CART-007
+5,5,gw_test_txn_00127,credit_card,refunded,20.29,Refunded after order cancellation; TC-CHK-010

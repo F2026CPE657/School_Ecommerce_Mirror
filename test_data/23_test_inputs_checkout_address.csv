@@ -1,0 +1,9 @@
+test_case_id,line1,line2,city,region,postal_code,country,expected_result,expected_reason
+TC-CHK-002,482 Maple Street,,Springfield,IL,62704,US,accept,"Valid, complete address"
+TC-CHK-003,,,Springfield,IL,62704,US,reject,Missing required line1
+TC-CHK-003,482 Maple Street,,,IL,62704,US,reject,Missing required city
+TC-CHK-003,482 Maple Street,,Springfield,IL,ABCDE,US,reject,Malformed postal code for a US address
+TC-CHK-003,482 Maple Street,,Springfield,IL,62704,,reject,Missing required country
+TC-CHK-004,(select saved address id 2 for user 4),,,,,,accept,Registered user selects a previously saved address instead of entering a new one
+TC-INT-005,10 Downing Street,,London,,SW1A 2AA,GB,accept-or-normalize,Non-US address format — verify the address-validation service normalizes/accepts it
+TC-INT-006,1 Unreachable Lane,,Nowhere,ZZ,00000,US,accept-with-warning-or-reject,Simulate an address-validation service outage/timeout — verify the documented fallback behavior

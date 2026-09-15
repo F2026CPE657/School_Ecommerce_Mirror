@@ -1,0 +1,9 @@
+test_case_id,email,password,expected_result,expected_reason
+TC-ACC-009,emma.johnson@example.com,TestPass!01,accept,Valid credentials for a verified user
+TC-ACC-011,emma.johnson@example.com,WrongPassword1!,reject,Incorrect password
+TC-ACC-011,nonexistent.user@example.com,SomePass1!,reject,Email not registered
+TC-ACC-012,emma.johnson@example.com,WrongPassword2!,reject,Verify the error message is identical in shape/text to the 'unknown email' case above (does not reveal which field was wrong)
+TC-ACC-013,emma.johnson@example.com,WrongPassword3!,reject,1st of 3 consecutive failed attempts — run this row through the next two in sequence to trigger lockout/throttle
+TC-ACC-013,emma.johnson@example.com,WrongPassword4!,reject,2nd of 3 consecutive failed attempts
+TC-ACC-013,emma.johnson@example.com,WrongPassword5!,reject,3rd failed attempt — account/source should now be locked or throttled
+TC-ACC-007,unverified.user@example.com,TestPass!03,reject-or-restrict,Email not yet verified — full account privileges should be withheld

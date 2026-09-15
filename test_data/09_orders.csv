@@ -1,0 +1,6 @@
+id,user_id,shipping_address_id,status,subtotal,tax,shipping_fee,total,created_at,test_notes
+1,1,1,delivered,22.95,2.0,4.99,29.94,2026-06-01T12:00:00Z,"Completed order; full status lifecycle; TC-CHK-010, TC-ACC-018"
+2,5,4,processing,12.99,1.04,4.99,19.02,2026-08-15T16:30:00Z,"In-progress order; TC-CHK-010, TC-CHK-011"
+3,5,4,shipped,25.98,2.08,4.99,33.05,2026-07-10T09:05:00Z,Converted from cart 4; second order in user 5's history; TC-ACC-019
+4,,6,delivered,10.16,0.81,3.99,14.96,2026-05-22T11:20:00Z,Guest-checkout order (user_id null); TC-CART-007
+5,8,5,cancelled,14.17,1.13,4.99,20.29,2026-08-28T13:45:00Z,Cancelled-status order; lifecycle coverage; TC-CHK-010

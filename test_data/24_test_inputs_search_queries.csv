@@ -1,0 +1,11 @@
+test_case_id,query_or_params,expected_result,expected_reason
+TC-SRCH-001,banana,returns SKU-1002,Exact-term text search
+TC-SRCH-002,bananna,returns SKU-1002,Fuzzy match for a common misspelling
+TC-SRCH-002,jalapeno (no accent),returns SKU-1004,Fuzzy match ignoring accent/diacritic
+TC-SRCH-004,category=Dairy & Eggs; min_price=3; max_price=6; brand=DairyPure,returns SKU-1005 and SKU-1018 only,Combined category + price-range + brand filter
+TC-SRCH-006 / TC-SRCH-007,page=1; page_size=10,returns first 10 of 20 seeded products,"Pagination, first page"
+TC-SRCH-006 / TC-SRCH-007,page=2; page_size=10,returns remaining 10 products,"Pagination, second page"
+TC-SRCH-008,page_size=9999,reject-or-cap at the documented limit,Requested page size exceeds the defined per-page limit
+TC-SEC-005,' OR '1'='1,no SQL error; returns empty or no-match result,Classic SQL-injection probe in the search field
+TC-SEC-005,<script>alert(1)</script>,input safely escaped; no script executes in any rendered output,Cross-site-scripting probe in the search field
+TC-SRCH-009,(no query — call the featured-products endpoint),"returns SKU-1001, SKU-1005, SKU-1009, SKU-1013, SKU-1019",Featured products independent of search/filter
