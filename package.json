@@ -11,7 +11,10 @@
     "serve": "node dist/server.js",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "db:up": "bash .devcontainer/scripts/db-up.sh",
+    "db:down": "bash .devcontainer/scripts/db-down.sh",
+    "db:reset": "bash .devcontainer/scripts/db-reset.sh"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
