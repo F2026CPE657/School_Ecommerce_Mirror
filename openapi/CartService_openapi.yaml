@@ -1,0 +1,445 @@
+openapi: 3.0.3
+info:
+  title: FreshCart Cart Service API
+  description: >
+    REST interface for the FreshCart Cart Service: cart retrieval, adding an
+    item, adjusting an item's quantity, and removing an item, for both guest
+    and registered users. Generated from the FreshCart Cart Service Interface
+    Control Document (ICD), Version 1.0, which remains the source of truth for
+    interface behavior, error semantics, and traceability to the FreshCart SRS,
+    SDD, and STP.
+
+    Every /cart/* endpoint resolves the acting cart using one of two mutually
+    exclusive schemes (ICD §4): an Authorization bearer JWT for a registered
+    user's persistent cart, or an X-Cart-Session-Token header for a guest's
+    temporary cart. Both are optional at the schema level because a first-ever
+    request from a new guest supplies neither header, in which case a new
+    guest cart and session token are created and returned to the client.
+
+    Endpoints under /internal are internal, service-to-service interfaces not
+    reachable through the public API Gateway; they are documented here for
+    completeness (ICD §5.4) but require a service-to-service bearer JWT that
+    end clients cannot obtain. The Cart Service also consumes an interface
+    owned by the Product Search Service (ICD §5.3, PCAT-INT-01), which is
+    specified in the FreshCart Product Search Service OpenAPI document and is
+    not repeated here.
+  version: "1.0.0"
+  contact:
+    name: FreshCart QA / Architecture Team
+externalDocs:
+  description: FreshCart Cart Service ICD v1.0
+  url: https://internal.freshcart.example/docs/cart-service-icd
+
+servers:
+  - url: https://api.freshcart.example
+    description: Public API Gateway (routes /cart/* to the Cart Service)
+  - url: http://cart-service.internal:8080
+    description: Internal container network (routes /internal/* directly; not exposed through the Gateway)
+
+tags:
+  - name: Cart
+  - name: Internal
+    description: Service-to-service interfaces (ICD §5.4), not exposed through the API Gateway.
+
+security:
+  - bearerAuth: []
+  - guestSessionAuth: []
+  - {}
+
+paths:
+  /cart:
+    get:
+      tags: [Cart]
+      operationId: getCart
+      summary: Retrieve Current Cart
+      description: >
+        Returns the full contents and computed total of the acting cart
+        (ICD CART-EXT-01). If no cart exists yet for the resolved identity,
+        an empty cart is created (and, for a guest, a new session token is
+        issued) rather than returning an error.
+      x-interface-id: CART-EXT-01
+      x-traces-to: [FR-3.4, FR-3.5, FR-3.6]
+      responses:
+        '200':
+          description: Cart retrieved (or newly created, if none existed).
+          headers:
+            X-Cart-Session-Token:
+              description: Present only when a new guest cart was created; the client must persist and resend this value.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CartResponse'
+        '401':
+          description: UNAUTHORIZED (Authorization header supplied but the access token is malformed or expired)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /cart/items:
+    post:
+      tags: [Cart]
+      operationId: addCartItem
+      summary: Add Item to Cart
+      description: >
+        Adds a product, in a specified quantity, to the acting cart
+        (ICD CART-EXT-02). Validates the product and snapshots its current
+        price via the Product Search Service's internal interface
+        (PCAT-INT-01) before persisting the line item. If the product is
+        already present, its quantity is incremented instead of creating a
+        duplicate line item.
+      x-interface-id: CART-EXT-02
+      x-traces-to: [FR-3.1, FR-3.4]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddItemRequest'
+      responses:
+        '201':
+          description: Item added (or existing line item's quantity incremented).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CartItem'
+        '400':
+          description: VALIDATION_ERROR
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: PRODUCT_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: INSUFFICIENT_INVENTORY
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: DEPENDENCY_UNAVAILABLE (Product Search Service unreachable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /cart/items/{itemId}:
+    parameters:
+      - name: itemId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      tags: [Cart]
+      operationId: adjustCartItemQuantity
+      summary: Adjust Item Quantity
+      description: >
+        Increases or decreases the quantity of an existing cart item,
+        subject to available inventory (ICD CART-EXT-03). Re-validates
+        inventory via PCAT-INT-01; does not refresh the price snapshot.
+      x-interface-id: CART-EXT-03
+      x-traces-to: [FR-3.3, FR-3.4]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdjustQuantityRequest'
+      responses:
+        '200':
+          description: Quantity adjusted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CartItem'
+        '400':
+          description: VALIDATION_ERROR
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: FORBIDDEN (item exists but does not belong to the resolved cart)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: ITEM_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: INSUFFICIENT_INVENTORY
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: DEPENDENCY_UNAVAILABLE (Product Search Service unreachable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      tags: [Cart]
+      operationId: removeCartItem
+      summary: Remove Item from Cart
+      description: Removes a product entirely from the acting cart, regardless of quantity (ICD CART-EXT-04).
+      x-interface-id: CART-EXT-04
+      x-traces-to: [FR-3.2, FR-3.4]
+      responses:
+        '204':
+          description: Item removed.
+        '403':
+          description: FORBIDDEN (item exists but does not belong to the resolved cart)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: ITEM_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /internal/carts/{cartId}:
+    parameters:
+      - name: cartId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Internal]
+      operationId: internalGetCart
+      summary: Retrieve Cart Contents for Order Conversion (Service-to-Service)
+      description: >
+        Not exposed through the API Gateway. Invoked by the Checkout/Order
+        Service to read cart contents as the first step of the checkout
+        saga (ICD CART-INT-01, SDD §3.4).
+      x-interface-id: CART-INT-01
+      x-traces-to: [FR-3.9]
+      security:
+        - serviceBearerAuth: []
+      responses:
+        '200':
+          description: Cart contents retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalCartResponse'
+        '401':
+          description: UNAUTHORIZED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: CART_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: CART_ALREADY_CONVERTED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /internal/carts/{cartId}/clear:
+    parameters:
+      - name: cartId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Internal]
+      operationId: internalClearCart
+      summary: Clear Cart After Successful Checkout (Service-to-Service)
+      description: >
+        Not exposed through the API Gateway. Invoked by the Checkout/Order
+        Service only after payment has been successfully authorized
+        (ICD CART-INT-02, SDD §3.4). Idempotent: a retried call after the
+        cart has already been converted returns 409 CART_ALREADY_CONVERTED
+        rather than erroring destructively.
+      x-interface-id: CART-INT-02
+      x-traces-to: [FR-3.9, FR-3.10]
+      security:
+        - serviceBearerAuth: []
+      responses:
+        '200':
+          description: Cart cleared and marked CONVERTED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClearCartResponse'
+        '401':
+          description: UNAUTHORIZED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: CART_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: CART_ALREADY_CONVERTED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Client-facing access token issued by the Auth Service; identifies the caller's persistent, authenticated cart (ICD §4).
+    guestSessionAuth:
+      type: apiKey
+      in: header
+      name: X-Cart-Session-Token
+      description: Opaque, high-entropy credential identifying a temporary guest cart (ICD §4). Absent on a client's first-ever request.
+    serviceBearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Service-to-service bearer JWT used on internal endpoints only, issued for the Checkout/Order Service as caller (ICD §5.4, §9.4).
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              example: VALIDATION_ERROR
+            message:
+              type: string
+            details:
+              type: object
+
+    CartStatus:
+      type: string
+      enum: [ACTIVE, CONVERTED, EXPIRED]
+
+    CartItem:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        productId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        quantity:
+          type: integer
+          minimum: 1
+        unitPriceSnapshot:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: "4.99"
+        lineTotal:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: "9.98"
+          description: Derived (quantity \u00d7 unitPriceSnapshot); computed on read, not stored.
+
+    CartResponse:
+      type: object
+      properties:
+        cartId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/CartStatus'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CartItem'
+        subtotal:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+        itemCount:
+          type: integer
+
+    AddItemRequest:
+      type: object
+      required: [productId, quantity]
+      properties:
+        productId:
+          type: string
+          format: uuid
+        quantity:
+          type: integer
+          minimum: 1
+
+    AdjustQuantityRequest:
+      type: object
+      required: [quantity]
+      properties:
+        quantity:
+          type: integer
+          minimum: 1
+
+    InternalCartItem:
+      type: object
+      properties:
+        productId:
+          type: string
+          format: uuid
+        quantity:
+          type: integer
+        unitPriceSnapshot:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+
+    InternalCartResponse:
+      type: object
+      properties:
+        cartId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/CartStatus'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/InternalCartItem'
+        subtotal:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+
+    ClearCartResponse:
+      type: object
+      properties:
+        cartId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/CartStatus'
+          example: CONVERTED

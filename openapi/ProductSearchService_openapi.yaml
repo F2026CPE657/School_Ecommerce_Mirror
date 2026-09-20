@@ -1,0 +1,467 @@
+openapi: 3.0.3
+info:
+  title: FreshCart Product Search Service API
+  description: >
+    REST interface for the FreshCart Product Search Service: text search with
+    fuzzy matching, hierarchical category navigation, multi-criteria filtering,
+    product detail retrieval, pagination, and featured-product display. Generated
+    from the FreshCart Product Search Service Interface Control Document (ICD),
+    Version 1.0, which remains the source of truth for interface behavior, error
+    semantics, and traceability to the FreshCart SRS, SDD, and STP. All endpoints
+    under /products and /categories are intentionally unauthenticated (FR-2.1).
+    The endpoint under /internal is a service-to-service interface not reachable
+    through the public API Gateway; it is documented here for completeness
+    (ICD §4.3) but requires a service-to-service bearer JWT that end clients
+    cannot obtain.
+  version: "1.0.0"
+  contact:
+    name: FreshCart QA / Architecture Team
+externalDocs:
+  description: FreshCart Product Search Service ICD v1.0
+  url: https://internal.freshcart.example/docs/product-search-service-icd
+
+servers:
+  - url: https://api.freshcart.example
+    description: Public API Gateway (routes /products/*, /categories/* to the Product Search Service)
+  - url: http://product-search-service.internal:8080
+    description: Internal container network (routes /internal/* directly; not exposed through the Gateway)
+
+tags:
+  - name: Search and Browse
+  - name: Categories
+  - name: Featured Products
+  - name: Internal
+    description: Service-to-service interfaces (ICD §4.3), not exposed through the API Gateway.
+
+security:
+  - {}
+
+paths:
+  /products:
+    get:
+      tags: [Search and Browse]
+      operationId: searchProducts
+      summary: Search, Browse, and Filter Products
+      description: >
+        Returns a paginated, filterable list of products. Free-text queries use
+        fuzzy (trigram-based) matching; category, priceMin, priceMax, and brand
+        combine with logical AND (ICD PCAT-EXT-01).
+      x-interface-id: PCAT-EXT-01
+      x-traces-to: [FR-2.1, FR-2.2, FR-2.4, FR-2.6, FR-2.7, FR-2.8]
+      security: []
+      parameters:
+        - name: query
+          in: query
+          required: false
+          description: Free-text search term, matched against name and description using fuzzy (trigram) matching.
+          schema:
+            type: string
+        - name: category
+          in: query
+          required: false
+          description: Restricts results to this category and its descendant categories.
+          schema:
+            type: string
+            format: uuid
+        - name: priceMin
+          in: query
+          required: false
+          description: Inclusive lower price bound.
+          schema:
+            type: string
+            pattern: '^\d+\.\d{2}$'
+        - name: priceMax
+          in: query
+          required: false
+          description: Inclusive upper price bound.
+          schema:
+            type: string
+            pattern: '^\d+\.\d{2}$'
+        - name: brand
+          in: query
+          required: false
+          description: Exact, case-insensitive brand match.
+          schema:
+            type: string
+        - name: page
+          in: query
+          required: false
+          description: 1-based page number.
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: pageSize
+          in: query
+          required: false
+          description: Results per page.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: Paginated product list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedProducts'
+        '400':
+          description: VALIDATION_ERROR (pageSize > 100, page < 1, priceMin > priceMax, or malformed category UUID)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /products/{productId}:
+    parameters:
+      - name: productId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Search and Browse]
+      operationId: getProductDetail
+      summary: Retrieve Product Detail
+      description: Returns the full detail record for a single product (ICD PCAT-EXT-02).
+      x-interface-id: PCAT-EXT-02
+      x-traces-to: [FR-2.5]
+      security: []
+      responses:
+        '200':
+          description: Product detail retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductDetail'
+        '404':
+          description: RESOURCE_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /categories:
+    get:
+      tags: [Categories]
+      operationId: listCategories
+      summary: List Categories
+      description: >
+        Returns categories at a given level of the hierarchy. Omit parentId
+        for top-level categories (ICD PCAT-EXT-03).
+      x-interface-id: PCAT-EXT-03
+      x-traces-to: [FR-2.3]
+      security: []
+      parameters:
+        - name: parentId
+          in: query
+          required: false
+          description: Returns the direct children of this category; omit for top-level categories.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Categories retrieved.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  categories:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Category'
+        '400':
+          description: VALIDATION_ERROR (parentId not a well-formed UUID)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: RESOURCE_NOT_FOUND (parentId supplied but does not exist)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /categories/{categoryId}:
+    parameters:
+      - name: categoryId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Categories]
+      operationId: getCategoryDetail
+      summary: Retrieve Category Detail
+      description: Returns a category together with its immediate subcategories (ICD PCAT-EXT-04).
+      x-interface-id: PCAT-EXT-04
+      x-traces-to: [FR-2.3]
+      security: []
+      responses:
+        '200':
+          description: Category detail retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CategoryDetail'
+        '404':
+          description: RESOURCE_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /products/featured:
+    get:
+      tags: [Featured Products]
+      operationId: listFeaturedProducts
+      summary: List Featured Products
+      description: Returns a curated set of featured products, independent of search or filters (ICD PCAT-EXT-05).
+      x-interface-id: PCAT-EXT-05
+      x-traces-to: [FR-2.9]
+      security: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of featured products to return.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 10
+      responses:
+        '200':
+          description: Featured products retrieved.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ProductSummary'
+        '400':
+          description: VALIDATION_ERROR (limit > 50 or < 1)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /internal/products/{productId}:
+    parameters:
+      - name: productId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Internal]
+      operationId: internalGetProduct
+      summary: Validate Product and Retrieve Current Price/Inventory (Service-to-Service)
+      description: >
+        Not exposed through the API Gateway. Invoked by the Cart Service to
+        validate product existence and obtain current price and inventory
+        at cart add/adjust time (ICD PCAT-INT-01).
+      x-interface-id: PCAT-INT-01
+      x-traces-to: [FR-3.1, FR-3.3, FR-3.4]
+      security:
+        - serviceBearerAuth: []
+      responses:
+        '200':
+          description: Product found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalProduct'
+        '401':
+          description: UNAUTHORIZED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: RESOURCE_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  securitySchemes:
+    serviceBearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Service-to-service bearer JWT used on the internal endpoint only (ICD §4.3, §4.4).
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              example: VALIDATION_ERROR
+            message:
+              type: string
+            details:
+              type: object
+
+    Availability:
+      type: string
+      enum: [IN_STOCK, OUT_OF_STOCK]
+
+    ProductSummary:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        sku:
+          type: string
+        name:
+          type: string
+        price:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: "4.99"
+        brand:
+          type: string
+        primaryImageUrl:
+          type: string
+          nullable: true
+        availability:
+          $ref: '#/components/schemas/Availability'
+
+    ProductImage:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        url:
+          type: string
+        sortOrder:
+          type: integer
+
+    ProductDetail:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        sku:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        price:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+        brand:
+          type: string
+        category:
+          type: object
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: string
+        images:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProductImage'
+        inventoryCount:
+          type: integer
+        availability:
+          $ref: '#/components/schemas/Availability'
+
+    Category:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        parentCategoryId:
+          type: string
+          format: uuid
+          nullable: true
+        hasSubcategories:
+          type: boolean
+
+    CategoryDetail:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        parentCategoryId:
+          type: string
+          format: uuid
+          nullable: true
+        subcategories:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              name:
+                type: string
+
+    PaginatedProducts:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProductSummary'
+        page:
+          type: integer
+          example: 1
+        pageSize:
+          type: integer
+          example: 20
+        totalItems:
+          type: integer
+          example: 137
+        totalPages:
+          type: integer
+          example: 7
+
+    InternalProduct:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        sku:
+          type: string
+        name:
+          type: string
+        price:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+        inventoryCount:
+          type: integer
+        availability:
+          $ref: '#/components/schemas/Availability'
