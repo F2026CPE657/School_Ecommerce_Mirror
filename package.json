@@ -2,6 +2,20 @@
   "name": "Ecommerce-Project",
   "version": "1.0.0",
   "description": "Ecommerce Project for CPE 657",
+  "type": "module",
+  "main": "dist/server.js",
+  "scripts": {
+    "start": "node src/server.ts",
+    "dev": "node --watch src/server.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "serve": "node dist/server.js",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:up": "bash .devcontainer/scripts/db-up.sh",
+    "db:down": "bash .devcontainer/scripts/db-down.sh",
+    "db:reset": "bash .devcontainer/scripts/db-reset.sh"
+  },
   "dependencies": {
     "@google/genai": "^2.21.0",
     "bcryptjs": "^3.0.3",
@@ -19,6 +33,9 @@
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^26.4.1",
     "@types/pg": "^8.23.1",
-    "typescript": "^7.0.2"
+    "@types/supertest": "^7.2.1",
+    "supertest": "^7.2.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.0"
   }
 }

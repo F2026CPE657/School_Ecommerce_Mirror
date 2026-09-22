@@ -8,8 +8,25 @@ services:
     volumes:
       - ..:/workspace:cached
       - ecommerce-node-modules:/workspace/node_modules
-    # Keeps the app container running indefinitely in the background
-    command: /bin/sh -c "while sleep 1000; do :; done"
+      # Persist Claude Code session history, Antigravity chat/agent history,
+      # and VS Code global state across container rebuilds (all live under
+      # the "node" user's home / VS Code server data dir, which is otherwise
+      # wiped on rebuild).
+      - claude-code-home:/home/node/.claude
+      - gemini-antigravity-home:/home/node/.gemini
+      - vscode-global-storage:/home/node/.vscode-server/data/User/globalStorage
+    # Fixes ownership of the AI-history volumes before anything else touches
+    # them, then keeps the app container running indefinitely in the
+    # background. This must happen here (at container start) rather than in
+    # postCreateCommand: a new named volume is mounted root-owned, and VS
+    # Code Server starts installing itself into .vscode-server (as the
+    # unprivileged "node" user) before postCreateCommand ever runs, so a
+    # chown there is too late and the install fails with EACCES.
+    command: >
+      /bin/sh -c "
+      sudo mkdir -p /home/node/.claude /home/node/.gemini /home/node/.vscode-server/data/User/globalStorage &&
+      sudo chown -R node:node /home/node/.claude /home/node/.gemini /home/node/.vscode-server &&
+      while sleep 1000; do :; done"
 
   postgres:
     image: postgres:16-alpine
@@ -22,9 +39,14 @@ services:
       - "5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      # Only runs on first boot against an empty data dir (i.e. after a real
+      # volume wipe) -- npm run db:reset resets devdb at the SQL level
+      # instead and does not depend on this.
+      - ./initdb.sql:/docker-entrypoint-initdb.d/init.sql:ro
 
 volumes:
   ecommerce-node-modules:
   postgres-data:
-
-  
+  claude-code-home:
+  gemini-antigravity-home:
+  vscode-global-storage:

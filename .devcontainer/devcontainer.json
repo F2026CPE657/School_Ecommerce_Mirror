@@ -7,8 +7,18 @@
 	"dockerComposeFile": "docker-compose.yml",
 	"service": "app",
 	"workspaceFolder": "/workspace",
-	"postCreateCommand": "bash .devcontainer/setup.sh",
-		
+	"postCreateCommand": "export DEBIAN_FRONTEND=noninteractive && (sudo apt-get update -y -qq || (sleep 2 && sudo apt-get update -y -qq)) && sudo apt install dos2unix && sudo dos2unix .devcontainer/setup.sh && bash .devcontainer/setup.sh",
+
+	// Installs the docker CLI and bind-mounts the HOST's docker socket into
+	// this container, so the npm db:* scripts can control the sibling
+	// "postgres" container (a "docker-in-docker" nested daemon would not see
+	// it, since that container belongs to the host daemon, not a nested one).
+	"features": {
+		"ghcr.io/devcontainers/features/docker-outside-of-docker:1": {
+			"moby": false
+		}
+	},
+
 	"customizations": {
 		"vscode": {
 			"extensions": [
