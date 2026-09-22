@@ -1,2 +1,3 @@
 # Ignore local install of dependencies
 node_modules/
+.env

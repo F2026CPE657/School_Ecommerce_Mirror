@@ -26,3 +26,5 @@ services:
 volumes:
   ecommerce-node-modules:
   postgres-data:
+
+  
