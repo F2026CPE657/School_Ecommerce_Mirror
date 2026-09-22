@@ -1,0 +1,44 @@
+stages:
+  - test
+
+variables:
+  # Cache node_modules between pipeline runs, keyed on the lockfile
+  npm_config_cache: "$CI_PROJECT_DIR/.npm"
+
+.node_base:
+  image: node:22-bookworm-slim
+  cache:
+    key:
+      files:
+        - package-lock.json
+    paths:
+      - .npm/
+      - node_modules/
+  before_script:
+    - npm ci --prefer-offline --no-audit --no-fund
+
+unit-tests:
+  extends: .node_base
+  stage: test
+  # Uncomment this block if your unit tests hit a real Postgres instance
+  # (matches the pg dependency / db:up script). Point DATABASE_URL at it.
+  # services:
+  #   - name: postgres:16-alpine
+  #     alias: postgres
+  # variables:
+  #   POSTGRES_DB: freshcart_test
+  #   POSTGRES_USER: freshcart
+  #   POSTGRES_PASSWORD: freshcart
+  #   DATABASE_URL: "postgresql://freshcart:freshcart@postgres:5432/freshcart_test"
+  script:
+    - npm run typecheck
+    - npm run test
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  artifacts:
+    when: always
+    reports:
+      junit: junit-report.xml
+    expire_in: 7 days
+  tags: [docker]
