@@ -1,0 +1,17 @@
+{
+  "name": "@ecommerce/cart",
+  "version": "1.0.0",
+  "description": "Holds each user's cart: add, update, and remove items.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.ts",
+    "dev": "node --watch src/server.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@ecommerce/shared": "*",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1"
+  }
+}

@@ -1,8 +1,9 @@
 import request from 'supertest';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
+
+import { dbDown, dbUp } from '@ecommerce/shared/testing';
 
 import { createApp } from '../src/app.ts';
-import type { Db } from '../src/db.ts';
 
 const SAMPLE_USERS = [
   {
@@ -14,47 +15,20 @@ const SAMPLE_USERS = [
   },
 ];
 
-/** A database that answers every query with `rows`. */
-function dbUp(rows: unknown[] = []): Db {
-  return { query: vi.fn().mockResolvedValue({ rows }) };
-}
-
-/** A database that refuses every query, as an unreachable server would. */
-function dbDown(): Db {
-  return { query: vi.fn().mockRejectedValue(new Error('ECONNREFUSED')) };
-}
-
-describe('GET /health', () => {
-  it('replies with ok', async () => {
+describe('health endpoints', () => {
+  // Behavior is covered in packages/shared; this only checks they're mounted.
+  it('mounts GET /health', async () => {
     const res = await request(createApp(dbUp())).get('/health');
 
     expect(res.status).toBe(200);
     expect(res.text).toBe('ok');
   });
 
-  it('does not touch the database', async () => {
-    const db = dbUp();
-    await request(createApp(db)).get('/health');
-
-    expect(db.query).not.toHaveBeenCalled();
-  });
-});
-
-describe('GET /db-health', () => {
-  it('replies with up when the database responds', async () => {
-    const db = dbUp();
-    const res = await request(createApp(db)).get('/db-health');
+  it('mounts GET /ready', async () => {
+    const res = await request(createApp(dbUp())).get('/ready');
 
     expect(res.status).toBe(200);
     expect(res.text).toBe('up');
-    expect(db.query).toHaveBeenCalledWith('SELECT 1');
-  });
-
-  it('replies with down and 503 when the database is unreachable', async () => {
-    const res = await request(createApp(dbDown())).get('/db-health');
-
-    expect(res.status).toBe(503);
-    expect(res.text).toBe('down');
   });
 });
 

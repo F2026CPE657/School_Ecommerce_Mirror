@@ -23,5 +23,13 @@
 
     "noEmit": true
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "vitest.config.ts"]
+  // Type-checks every workspace in one pass (npm run typecheck). Each
+  // workspace's tsconfig.build.json extends this for emit.
+  "include": [
+    "services/*/src/**/*.ts",
+    "services/*/test/**/*.ts",
+    "packages/*/src/**/*.ts",
+    "packages/*/test/**/*.ts",
+    "vitest.config.ts"
+  ]
 }

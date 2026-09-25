@@ -1,0 +1,21 @@
+{
+  "name": "@ecommerce/gateway",
+  "version": "1.0.0",
+  "description": "API gateway: the public entry point that fronts the capability-thread services",
+  "private": true,
+  "type": "module",
+  "main": "dist/server.js",
+  "scripts": {
+    "start": "node src/server.ts",
+    "dev": "node --watch src/server.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "serve": "node dist/server.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@ecommerce/shared": "*",
+    "cors": "^2.8.6",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1"
+  }
+}

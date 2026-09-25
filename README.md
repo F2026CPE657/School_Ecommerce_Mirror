@@ -1,6 +1,32 @@
 # E-commerce Website
 [STUB 'ABOUT' SECTION]
 
+# Repository Layout
+This is an npm workspaces monorepo. Run `npm install` once at the root; it links every workspace into `node_modules/@ecommerce/`.
+
+- `services/gateway/` -- the API gateway (`@ecommerce/gateway`), the public entry point.
+- `services/auth/`, `services/product-search/`, `services/cart/`, `services/checkout/` -- one service per capability thread. Stubs for now (health endpoints only); each folder's README has its commands.
+- `packages/shared/` -- code every service uses (`@ecommerce/shared`): the postgres pool, the `Db` interface, the health endpoints, the 404/error handlers, and server startup. Test stubs live in `@ecommerce/shared/testing`.
+
+| Service | Dev container port | Container port |
+|---|---|---|
+| gateway | 3000 | 3000 |
+| auth | 3001 | 3000 |
+| product-search | 3002 | 3000 |
+| cart | 3003 | 3000 |
+| checkout | 3004 | 3000 |
+
+Every service exposes `GET /health` (liveness: the process is up) and `GET /ready` (readiness: it can reach the database; `503` if not).
+
+Root scripts cover the whole repo: `npm test` runs every workspace's tests, `npm run typecheck` checks them all, and `npm run dev` / `start` / `build` / `serve` run the gateway. To target one workspace, add `-w`, e.g. `npm test -w @ecommerce/shared`. A service reads its `.env` from its own folder (e.g. `services/gateway/.env`).
+
+# Docker Images
+One `Dockerfile` at the repo root builds every service; pick one with `SERVICE` (a folder name under `services/`):
+
+`docker build --build-arg SERVICE=auth -t ecommerce/auth .`
+
+Images run the TypeScript source directly on Node 24 (no build step), as the unprivileged `node` user, listening on port 3000. They include a Docker `HEALTHCHECK` against `/health`. Configure the database with the standard `PG*` variables (e.g. `-e PGHOST=postgres`).
+
 # Get Started
 ## Setup Instructions
 https://docs.google.com/document/d/1cw_2nKiuHOT51zaknnZM-ZYrbfFHaE__x9PJRyJQZS8/edit?usp=sharing
@@ -17,7 +43,7 @@ https://docs.google.com/document/d/1cw_2nKiuHOT51zaknnZM-ZYrbfFHaE__x9PJRyJQZS8/
 ## Test the App by using these Commands
 `curl http://localhost:3000/health`
 
-`curl http://localhost:3000/db-health`
+`curl http://localhost:3000/ready`
 
 `curl http://localhost:3000/users`
 
