@@ -10,7 +10,7 @@
 #   npm run db:down
 #   docker volume rm <project>_postgres-data
 #   npm run db:up   # postgres will re-run initdb.sql itself on first boot,
-#                    # since it's mounted at /docker-entrypoint-initdb.d/
+#                    # since it is baked into the image (postgres.Dockerfile)
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 source ./lib.sh
@@ -18,7 +18,7 @@ source ./lib.sh
 require_docker
 
 echo "==> Ensuring postgres container is up..."
-compose up -d postgres
+compose up -d --build postgres
 
 echo "==> Waiting for postgres to accept connections..."
 wait_for_postgres

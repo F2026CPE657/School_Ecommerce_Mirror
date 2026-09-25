@@ -28,8 +28,15 @@ services:
       sudo chown -R node:node /home/node/.claude /home/node/.gemini /home/node/.vscode-server &&
       while sleep 1000; do :; done"
 
+  # NOTE: avoid bind mounts on services other than "app". The db:* npm
+  # scripts run compose from inside the dev container, where relative paths
+  # resolve to /workspace/..., which does not exist on the host -- Docker
+  # would silently mount an empty directory. Bake files into the image
+  # instead (see postgres.Dockerfile). Named volumes are fine.
   postgres:
-    image: postgres:16-alpine
+    build:
+      context: .
+      dockerfile: postgres.Dockerfile
     restart: unless-stopped
     environment:
       POSTGRES_USER: devuser
@@ -39,10 +46,6 @@ services:
       - "5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      # Only runs on first boot against an empty data dir (i.e. after a real
-      # volume wipe) -- npm run db:reset resets devdb at the SQL level
-      # instead and does not depend on this.
-      - ./initdb.sql:/docker-entrypoint-initdb.d/init.sql:ro
 
 volumes:
   ecommerce-node-modules:

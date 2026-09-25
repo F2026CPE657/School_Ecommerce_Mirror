@@ -7,7 +7,7 @@ source ./lib.sh
 require_docker
 
 echo "==> Starting postgres container..."
-compose up -d postgres
+compose up -d --build postgres
 
 echo "==> Waiting for postgres to accept connections..."
 wait_for_postgres
