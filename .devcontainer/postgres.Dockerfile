@@ -13,4 +13,8 @@ FROM postgres:16-alpine
 # Only runs on first boot against an empty data dir (i.e. after a real volume
 # wipe). npm run db:reset applies initdb.sql over the network with psql and
 # does not depend on this.
+#
+# The db:* / integrate scripts deliberately don't rebuild this image (see
+# scripts/lib.sh), so after editing initdb.sql, "Rebuild Container" to update
+# the baked-in copy.
 COPY initdb.sql /docker-entrypoint-initdb.d/init.sql

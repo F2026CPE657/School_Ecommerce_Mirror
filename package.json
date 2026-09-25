@@ -16,9 +16,14 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:integration": "vitest run --root integration",
     "db:up": "bash .devcontainer/scripts/db-up.sh",
     "db:down": "bash .devcontainer/scripts/db-down.sh",
-    "db:reset": "bash .devcontainer/scripts/db-reset.sh"
+    "db:reset": "bash .devcontainer/scripts/db-reset.sh",
+    "integrate": "bash .devcontainer/scripts/integrate-up.sh",
+    "integrate:down": "bash .devcontainer/scripts/integrate-down.sh",
+    "integrate:status": "bash .devcontainer/scripts/integrate-status.sh",
+    "integrate:logs": "bash .devcontainer/scripts/integrate-logs.sh"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",

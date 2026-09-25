@@ -18,17 +18,12 @@ source ./lib.sh
 require_docker
 
 echo "==> Ensuring postgres container is up..."
-compose up -d --build postgres
+compose up -d postgres
 
 echo "==> Waiting for postgres to accept connections..."
 wait_for_postgres
 
-echo "==> Dropping and recreating devdb..."
-PGPASSWORD=devpassword psql -h postgres -U devuser -d postgres -v ON_ERROR_STOP=1 \
-  -c 'DROP DATABASE IF EXISTS devdb WITH (FORCE);' \
-  -c 'CREATE DATABASE devdb OWNER devuser;'
-
-echo "==> Running initdb.sql against devdb..."
-PGPASSWORD=devpassword psql -h postgres -U devuser -d devdb -v ON_ERROR_STOP=1 -f ../initdb.sql
+echo "==> Dropping and recreating devdb, then running initdb.sql..."
+recreate_database devdb
 
 echo "==> devdb reset complete."

@@ -1,6 +1,20 @@
 # Docker Compose configuration for the development container setup, including the app and PostgreSQL services.
 # Generated via in-browser Gemini
-version: '3.8'
+# Settings shared by every service in the "integration" profile -- the local
+# dev deployment that `npm run integrate` starts (see scripts/integrate-up.sh).
+# Services with a profile are skipped by a plain `docker compose up`, so
+# opening the dev container still starts only "app" and "postgres".
+x-integration-env: &integration-env
+  PGHOST: postgres
+  # Its own database on the shared postgres server, recreated by every
+  # `npm run integrate`, so integration runs never touch devdb.
+  PGDATABASE: integrationdb
+
+x-integration-service: &integration-service
+  profiles: ["integration"]
+  environment: *integration-env
+  depends_on:
+    - postgres
 
 services:
   app:
@@ -46,6 +60,51 @@ services:
       - "5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
+
+  # --- integration profile: one container per service, built from the root
+  # Dockerfile. Reachable from the dev container and each other by service
+  # name, e.g. http://auth:3000. No bind mounts (see the note above postgres).
+  gateway:
+    <<: *integration-service
+    build:
+      context: ..
+      args:
+        SERVICE: gateway
+    # The only one published to the host; 8080 so it doesn't clash with a
+    # gateway run in the dev container (`npm run dev`, port 3000).
+    ports:
+      - "8080:3000"
+    # `<<` merges are shallow, so extend the shared env rather than replace it.
+    environment:
+      <<: *integration-env
+      AUTH_URL: http://auth:3000
+      PRODUCT_SEARCH_URL: http://product-search:3000
+      CART_URL: http://cart:3000
+      CHECKOUT_URL: http://checkout:3000
+  auth:
+    <<: *integration-service
+    build:
+      context: ..
+      args:
+        SERVICE: auth
+  product-search:
+    <<: *integration-service
+    build:
+      context: ..
+      args:
+        SERVICE: product-search
+  cart:
+    <<: *integration-service
+    build:
+      context: ..
+      args:
+        SERVICE: cart
+  checkout:
+    <<: *integration-service
+    build:
+      context: ..
+      args:
+        SERVICE: checkout
 
 volumes:
   ecommerce-node-modules:

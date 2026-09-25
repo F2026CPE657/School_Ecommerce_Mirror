@@ -18,6 +18,8 @@ This is an npm workspaces monorepo. Run `npm install` once at the root; it links
 
 Every service exposes `GET /health` (liveness: the process is up) and `GET /ready` (readiness: it can reach the database; `503` if not).
 
+The gateway also exposes `GET /health/services`: it checks every other service's `/health` and `/ready` in parallel (2s timeout each) and returns `200` with `"status": "ok"` if all are live and ready, or `503` with `"status": "degraded"` if any aren't. Either way the JSON body lists each service's `live`, `ready`, `latencyMs`, and (when unhealthy) `error`. It is deliberately separate from the gateway's own `/health`, so an outage elsewhere never makes the gateway itself look dead.
+
 Root scripts cover the whole repo: `npm test` runs every workspace's tests, `npm run typecheck` checks them all, and `npm run dev` / `start` / `build` / `serve` run the gateway. To target one workspace, add `-w`, e.g. `npm test -w @ecommerce/shared`. A service reads its `.env` from its own folder (e.g. `services/gateway/.env`).
 
 # Docker Images
@@ -47,12 +49,33 @@ https://docs.google.com/document/d/1cw_2nKiuHOT51zaknnZM-ZYrbfFHaE__x9PJRyJQZS8/
 
 `curl http://localhost:3000/users`
 
+
 ## Database npm scripts
 These run from inside the dev container and require a one-time "Dev Containers: Rebuild Container" after pulling this change (they need the `docker-outside-of-docker` feature, which gives this container access to the host's Docker daemon so it can control the sibling `postgres` container).
 
 - `npm run db:up` -- starts the postgres container (no-op if it's already up) and waits until it's accepting connections.
 - `npm run db:down` -- stops the postgres container. The data volume is left intact.
-- `npm run db:reset` -- resets `devdb` back to a clean, freshly-initialized state: brings postgres up if it's down, drops and recreates the `devdb` database, then re-runs `initdb.sql` against it. This resets the database itself rather than wiping the underlying volume (equivalent end result, much faster). A true volume wipe is still possible manually if ever needed -- see the comment at the top of `.devcontainer/scripts/db-reset.sh`.
+- `npm run db:reset` -- resets `devdb` back to a clean, freshly-initialized state: brings postgres up if it's down, drops and recreates the `devdb` database, then re-runs `initdb.sql` against it (`integrationdb` is not affected). This resets the database itself rather than wiping the underlying volume (equivalent end result, much faster). A true volume wipe is still possible manually if ever needed -- see the comment at the top of `.devcontainer/scripts/db-reset.sh`.
+
+# Integration: the Local Dev Deployment
+Unit tests and single-service work happen in the dev container (`npm test`, `npm run dev -w @ecommerce/<name>`). To test services together, run every service in its own container, built from the same `Dockerfile` that CI and Kubernetes use:
+
+- `npm run integrate` -- starts the dev deployment: makes sure postgres is up, recreates the `integrationdb` database from `initdb.sql`, builds and starts all five service containers, waits until they're healthy, and prints each one's `/health` and `/ready`. Safe to re-run after code changes: it rebuilds what changed and resets `integrationdb`.
+- `npm run integrate:status` -- shows the containers and each service's `/health` and `/ready`.
+- `npm run integrate:logs` -- follows all services' logs; `npm run integrate:logs -- auth cart` for specific ones.
+- `npm run integrate:down` -- stops and removes the five containers. Postgres, the dev container, and `integrationdb` (for inspecting after a run) are left alone.
+
+While it's up, reach services by name from the dev container (`curl http://gateway:3000/health`, `curl http://auth:3000/ready`, ...). Only the gateway is published to the host, at `http://localhost:8080`. The gateway finds the services through `AUTH_URL`, `PRODUCT_SEARCH_URL`, `CART_URL`, and `CHECKOUT_URL`; they default to the dev-container ports, and the dev deployment sets them to `http://<name>:3000`.
+
+The containers use their own database, `integrationdb`, on the same postgres server, so integration runs never touch `devdb`. Inspect it with `PGPASSWORD=devpassword psql -h postgres -U devuser -d integrationdb`.
+
+`curl http://gateway:3000/health/services` shows every service's state at once.
+
+**Integration tests:** with the dev deployment up, `npm run test:integration` runs the suite in `integration/` -- real HTTP calls against the deployed gateway (it's live and ready, `/health/services` reports all four services live and ready, and `/users` serves the seeded `integrationdb`). It's separate from `npm test`, which stays unit-only and needs no containers. Point it at a different gateway with `GATEWAY_URL`.
+
+**Demoing a degraded service:** use `docker pause e-commerce_devcontainer-cart-1` (and `docker unpause ...` afterwards) -- `/health/services` then reports only cart as timed out, with a `503`. Avoid `docker stop` for this: a stopped container's name disappears from Docker's network DNS, and lookups for it take 5-8s to fail, which also stalls lookups for the *other* services made at the same moment, so healthy services can show as timed out too. That's a Docker Compose quirk only; in Kubernetes a Service name keeps resolving while its pods are down.
+
+These containers are the `integration` profile in `.devcontainer/docker-compose.yml`, so opening or rebuilding the dev container still starts only `app` and `postgres`.
 
 # Initialization
 The initial automatic setup has three main parts. 
