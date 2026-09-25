@@ -11,6 +11,11 @@
   "scripts": {
     "start": "npm run start -w @ecommerce/gateway",
     "dev": "npm run dev -w @ecommerce/gateway",
+    "dev:auth": "npm run dev -w @ecommerce/auth",
+    "dev:search": "npm run dev -w @ecommerce/product-search",
+    "dev:cart": "npm run dev -w @ecommerce/cart",
+    "dev:checkout": "npm run dev -w @ecommerce/checkout",
+    "dev:gateway": "npm run dev -w @ecommerce/gateway",
     "build": "npm run build --workspaces --if-present",
     "serve": "npm run serve -w @ecommerce/gateway",
     "typecheck": "tsc -p tsconfig.json",
