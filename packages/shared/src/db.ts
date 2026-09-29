@@ -22,10 +22,13 @@ export interface User {
 
 /**
  * Connection settings default to the postgres service in docker-compose.yml.
- * Override with the standard PG* environment variables (or a .env file).
+ * Override with the standard PG* environment variables (or a .env file), or
+ * pass a connection string (postgres://user:pass@host:port/db), whose values
+ * take precedence over those.
  */
-export function createPool(): Pool {
+export function createPool(connectionString?: string): Pool {
   return new Pool({
+    connectionString,
     host: process.env.PGHOST ?? 'postgres',
     port: Number(process.env.PGPORT ?? 5432),
     user: process.env.PGUSER ?? 'devuser',
