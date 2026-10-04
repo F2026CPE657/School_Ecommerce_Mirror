@@ -5,7 +5,11 @@ Package `@ecommerce/auth`. Same shape as every service:
 
 - `src/app.ts` -- `createApp(db)` builds the Express app. Add routes between the health router and the 404 handler. Dependencies are injected so tests can stub them (see `@ecommerce/shared/testing`).
 - `src/server.ts` -- starts the app. Default port **3001** in the dev container; `3000` inside its container.
-- `test/` -- Vitest tests.
+- `test/` -- Vitest tests:
+  - `stp-accounts.test.ts` -- STP §13.1 (TC-ACC-*)
+  - `stp-security.test.ts` -- the other STP cases the Auth Service owns (TC-INT, TC-SEC, TC-REL, TC-DB, TC-CHK-004)
+  - `beyond-stp.test.ts` -- behavior the ICD/OpenAPI require but no STP case covers
+  - These run against a real Postgres: each file creates and drops its own `auth_test_*` database on the server the `PG*` variables point at (the dev container's `postgres` by default; `npm run db:up` if it's not running).
 
 ## Commands (from the repo root)
 - `npm run dev -w @ecommerce/auth` -- run it in the dev container with reload on save

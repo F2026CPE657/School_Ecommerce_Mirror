@@ -106,6 +106,7 @@ export interface Notifier {
 }
 
 /**
+ * TODO:
  * Stand-in until the real Notification Component exists: logs the email that
  * would be sent. Outside production it includes the token, so a developer can
  * complete verification and password resets by hand.
@@ -520,12 +521,12 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
 
   const auth = Router();
 
-  // AUTH-EXT-01
+  // AUTH-EXT-01 register account
   auth.post('/register', async (req: Request, res: Response) => {
     const v = new BodyValidator(req);
     const email = v.email();
     const displayName = v.string('displayName', { maxLength: 100 });
-    const password = v.string('password', { trim: false, minLength: 8, maxLength: 256 });
+    const password = v.string('password', { trim: false, maxLength: 256 });
     checkPassword(v, 'password', password, email ?? '', displayName ?? '');
     v.check();
 
@@ -557,7 +558,7 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
     res.status(201).json({ user: toUser(row) });
   });
 
-  // AUTH-EXT-02
+  // AUTH-EXT-02 verify email address
   auth.post('/verify', async (req: Request, res: Response) => {
     const v = new BodyValidator(req);
     const token = v.string('token', { maxLength: 512 });
@@ -588,7 +589,7 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
     throw existing ? tokenExpired(410) : tokenInvalid(400);
   });
 
-  // AUTH-EXT-03
+  // AUTH-EXT-03 authenticate (login)
   auth.post('/login', async (req: Request, res: Response) => {
     const v = new BodyValidator(req);
     const email = v.string('email', { maxLength: 254 })?.toLowerCase();
@@ -641,7 +642,7 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
     });
   });
 
-  // AUTH-EXT-04
+  // AUTH-EXT-04 refresh access token
   auth.post('/refresh', async (req: Request, res: Response) => {
     const v = new BodyValidator(req);
     const refreshToken = v.string('refreshToken', { maxLength: 4096 });
@@ -662,7 +663,7 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
     res.json({ accessToken: signAccessToken(user), tokenType: 'Bearer', expiresIn: config.accessTokenTtlSeconds });
   });
 
-  // AUTH-EXT-05
+  // AUTH-EXT-05 logout
   auth.post('/logout', requireAccessToken, async (req: Request, res: Response) => {
     const v = new BodyValidator(req);
     const refreshToken = v.string('refreshToken', { maxLength: 4096 });
@@ -689,7 +690,7 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
     res.status(204).end();
   });
 
-  // AUTH-EXT-06
+  // AUTH-EXT-06 request password reset
   auth.post('/password-reset/request', async (req: Request, res: Response) => {
     const v = new BodyValidator(req);
     const email = v.email();
@@ -719,11 +720,11 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
     res.status(202).json({ message: 'If an account with that email exists, a reset link has been sent.' });
   });
 
-  // AUTH-EXT-07
+  // AUTH-EXT-07 confirm password reset
   auth.post('/password-reset/confirm', async (req: Request, res: Response) => {
     const v = new BodyValidator(req);
     const token = v.string('token', { maxLength: 512 });
-    const newPassword = v.string('newPassword', { trim: false, minLength: 8, maxLength: 256 });
+    const newPassword = v.string('newPassword', { trim: false, maxLength: 256 });
     v.check();
     const hash = hashOpaqueToken(token);
 
@@ -766,7 +767,7 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
     res.json({ success: true });
   });
 
-  // AUTH-EXT-08
+  // AUTH-EXT-08 retrieve profile
   auth.get('/profile', requireAccessToken, async (_req: Request, res: Response) => {
     const [user] = await queryRows<UserRow>(db, `SELECT ${USER_COLUMNS} FROM auth.users WHERE id = $1`, [
       authClaims(res).sub,
@@ -776,7 +777,7 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
     res.json(toUser(user));
   });
 
-  // AUTH-EXT-09
+  // AUTH-EXT-09 update profile
   auth.put('/profile', requireAccessToken, async (req: Request, res: Response) => {
     const v = new BodyValidator(req);
     const displayName = v.string('displayName', { required: false, maxLength: 100 });
@@ -802,7 +803,7 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
     res.json(toUser(user));
   });
 
-  // AUTH-EXT-10
+  // AUTH-EXT-10 list saved addresses
   auth.get('/addresses', requireAccessToken, async (_req: Request, res: Response) => {
     const rows = await queryRows<AddressRow>(
       db,
@@ -825,7 +826,8 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
       country: v
         .string('country', {
           required,
-          maxLength: 2,
+          // The pattern pins it to 2 letters, with a clearer message than a length error.
+          maxLength: 100,
           pattern: COUNTRY_PATTERN,
           patternMessage: 'must be an ISO 3166-1 alpha-2 code',
         })
@@ -838,7 +840,7 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
     return { ...address, line2: address.line2 || null };
   }
 
-  // AUTH-EXT-11
+  // AUTH-EXT-11 add saved address
   auth.post('/addresses', requireAccessToken, async (req: Request, res: Response) => {
     const a = readAddress(req, false);
     // Making this the default and un-defaulting the others happen together.
@@ -856,7 +858,7 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
     res.status(201).json(toAddress(row!));
   });
 
-  // AUTH-EXT-12
+  // AUTH-EXT-12 update saved address
   auth.put('/addresses/:addressId', requireAccessToken, async (req: Request, res: Response) => {
     const { sub } = authClaims(res);
     const existing = await loadOwnedAddress(req.params.addressId, sub);
@@ -896,7 +898,7 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
     res.json(toAddress(row));
   });
 
-  // AUTH-EXT-13
+  // AUTH-EXT-13 delete saved address
   auth.delete('/addresses/:addressId', requireAccessToken, async (req: Request, res: Response) => {
     const { sub } = authClaims(res);
     const existing = await loadOwnedAddress(req.params.addressId, sub);
