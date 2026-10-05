@@ -1,0 +1,19 @@
+{
+  "name": "@ecommerce/auth",
+  "version": "1.0.0",
+  "description": "Registers users, logs them in, and issues the tokens other services trust.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.ts",
+    "dev": "node --watch src/server.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@ecommerce/shared": "*",
+    "bcryptjs": "^3.0.3",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1",
+    "jsonwebtoken": "^9.0.3"
+  }
+}
