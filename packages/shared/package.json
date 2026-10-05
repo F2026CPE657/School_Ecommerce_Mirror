@@ -1,0 +1,18 @@
+{
+  "name": "@ecommerce/shared",
+  "version": "1.0.0",
+  "description": "Code shared by every service: database pool, health endpoints, error handlers, server startup",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "scripts": {
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "express": "^5.2.1",
+    "pg": "^8.23.0"
+  }
+}

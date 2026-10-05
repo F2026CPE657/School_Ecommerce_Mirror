@@ -1,0 +1,17 @@
+{
+  "name": "@ecommerce/product-search",
+  "version": "1.0.0",
+  "description": "Lists and searches the product catalog.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.ts",
+    "dev": "node --watch src/server.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@ecommerce/shared": "*",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1"
+  }
+}

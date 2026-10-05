@@ -3,8 +3,9 @@ import { Pool } from 'pg';
 /**
  * The slice of `pg.Pool` the routes actually use.
  *
- * Depending on this instead of `Pool` lets the tests hand `createApp` a plain
- * object, so they can exercise the "database is down" path without a database.
+ * Depending on this instead of `Pool` lets tests hand a service's `createApp` a
+ * plain object, so they can exercise the "database is down" path without a
+ * database.
  */
 export interface Db {
   query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>;
@@ -30,7 +31,7 @@ export function createPool(): Pool {
     user: process.env.PGUSER ?? 'devuser',
     password: process.env.PGPASSWORD ?? 'devpassword',
     database: process.env.PGDATABASE ?? 'devdb',
-    // Fail fast so /db-health answers "down" promptly instead of hanging.
+    // Fail fast so /ready answers "down" promptly instead of hanging.
     connectionTimeoutMillis: 2_000,
   });
 }

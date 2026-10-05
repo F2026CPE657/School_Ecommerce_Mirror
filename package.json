@@ -2,28 +2,33 @@
   "name": "Ecommerce-Project",
   "version": "1.0.0",
   "description": "Ecommerce Project for CPE 657",
+  "private": true,
   "type": "module",
-  "main": "dist/server.js",
+  "workspaces": [
+    "packages/*",
+    "services/*"
+  ],
   "scripts": {
-    "start": "node src/server.ts",
-    "dev": "node --watch src/server.ts",
-    "build": "tsc -p tsconfig.build.json",
-    "serve": "node dist/server.js",
+    "start": "npm run start -w @ecommerce/gateway",
+    "dev": "npm run dev -w @ecommerce/gateway",
+    "dev:auth": "npm run dev -w @ecommerce/auth",
+    "dev:search": "npm run dev -w @ecommerce/product-search",
+    "dev:cart": "npm run dev -w @ecommerce/cart",
+    "dev:checkout": "npm run dev -w @ecommerce/checkout",
+    "dev:gateway": "npm run dev -w @ecommerce/gateway",
+    "build": "npm run build --workspaces --if-present",
+    "serve": "npm run serve -w @ecommerce/gateway",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:integration": "vitest run --root integration",
     "db:up": "bash .devcontainer/scripts/db-up.sh",
     "db:down": "bash .devcontainer/scripts/db-down.sh",
-    "db:reset": "bash .devcontainer/scripts/db-reset.sh"
-  },
-  "dependencies": {
-    "@google/genai": "^2.21.0",
-    "bcryptjs": "^3.0.3",
-    "cors": "^2.8.6",
-    "dotenv": "^17.4.2",
-    "express": "^5.2.1",
-    "jsonwebtoken": "^9.0.3",
-    "pg": "^8.23.0"
+    "db:reset": "bash .devcontainer/scripts/db-reset.sh",
+    "integrate": "bash .devcontainer/scripts/integrate-up.sh",
+    "integrate:down": "bash .devcontainer/scripts/integrate-down.sh",
+    "integrate:status": "bash .devcontainer/scripts/integrate-status.sh",
+    "integrate:logs": "bash .devcontainer/scripts/integrate-logs.sh"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
