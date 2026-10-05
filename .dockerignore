@@ -1,0 +1,9 @@
+# Keep the build context small and never bake local state into an image.
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+.git
+.devcontainer
+**/*.md
+**/test
