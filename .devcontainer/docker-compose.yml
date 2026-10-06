@@ -87,6 +87,14 @@ services:
       context: ..
       args:
         SERVICE: auth
+    # The JWT signing key pair, from .devcontainer/.env (npm run keys:generate).
+    # If they're missing, auth falls back to a throwaway pair and logs a warning.
+    # Services that only verify tokens (cart, checkout) should get
+    # JWT_PUBLIC_KEY alone -- never the private key.
+    environment:
+      <<: *integration-env
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:-}
+      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:-}
   product-search:
     <<: *integration-service
     build:

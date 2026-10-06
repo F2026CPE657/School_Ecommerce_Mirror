@@ -22,6 +22,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:integration": "vitest run --root integration",
+    "keys:generate": "node .devcontainer/scripts/generate-jwt-keys.mjs",
     "db:up": "bash .devcontainer/scripts/db-up.sh",
     "db:down": "bash .devcontainer/scripts/db-down.sh",
     "db:reset": "bash .devcontainer/scripts/db-reset.sh",
