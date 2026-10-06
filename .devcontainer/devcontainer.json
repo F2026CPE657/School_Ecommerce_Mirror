@@ -8,6 +8,7 @@
 	"service": "app",
 	"workspaceFolder": "/workspace",
 	"postCreateCommand": "export DEBIAN_FRONTEND=noninteractive && (sudo apt-get update -y -qq || (sleep 2 && sudo apt-get update -y -qq)) && sudo apt install dos2unix && sudo dos2unix .devcontainer/setup.sh && bash .devcontainer/setup.sh",
+	"postStartCommand": "npm install",
 
 	// Installs the docker CLI and bind-mounts the HOST's docker socket into
 	// this container, so the npm db:* scripts can control the sibling
