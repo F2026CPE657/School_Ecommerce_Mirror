@@ -1,7 +1,18 @@
 import type { NextFunction, Request, Response } from 'express';
 
 /** The error codes the ICDs define for the `{ error: { code, ... } }` body. */
-export type ApiErrorCode = 'VALIDATION_ERROR' | 'RESOURCE_NOT_FOUND' | 'UNAUTHORIZED';
+export type ApiErrorCode =
+  | 'VALIDATION_ERROR'
+  | 'RESOURCE_NOT_FOUND'
+  | 'UNAUTHORIZED'
+  | 'FORBIDDEN'
+  // Cart Service ICD.
+  | 'PRODUCT_NOT_FOUND'
+  | 'ITEM_NOT_FOUND'
+  | 'CART_NOT_FOUND'
+  | 'CART_ALREADY_CONVERTED'
+  | 'INSUFFICIENT_INVENTORY'
+  | 'DEPENDENCY_UNAVAILABLE';
 
 /**
  * Throw from a route to answer with an ICD-style error body:
@@ -31,6 +42,9 @@ export function notFoundHandler(_req: Request, res: Response): void {
  * automatically, so routes don't need their own try/catch.
  */
 export function errorHandler(err: unknown, _req: Request, res: Response, _next: NextFunction): void {
+  if (isBodyParseError(err)) {
+    err = new ApiError(400, 'VALIDATION_ERROR', 'Request body must be valid JSON');
+  }
   if (err instanceof ApiError) {
     const { code, message, details } = err;
     res.status(err.status).json({ error: details ? { code, message, details } : { code, message } });
@@ -38,4 +52,9 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
   }
   console.error('Unhandled error:', err);
   res.status(500).json({ error: 'Internal Server Error' });
+}
+
+/** express.json()'s rejection of a malformed body. */
+function isBodyParseError(err: unknown): boolean {
+  return (err as { type?: unknown } | null)?.type === 'entity.parse.failed';
 }

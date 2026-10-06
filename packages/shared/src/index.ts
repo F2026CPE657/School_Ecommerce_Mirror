@@ -1,3 +1,4 @@
+export { bearerToken, requireServiceToken, signServiceToken, verifyToken } from './auth.ts';
 export { createPool } from './db.ts';
 export type { Db, User } from './db.ts';
 export { ApiError, errorHandler, notFoundHandler } from './errors.ts';

@@ -10,6 +10,17 @@ Package `@ecommerce/product-search`. Same shape as every service:
 ## Endpoints
 - `GET /products` (ICD PCAT-EXT-01) -- search, browse, and filter, in `src/products.ts`. Query parameters: `query` (fuzzy, trigram-based match on name and description), `category` (UUID; includes subcategories), `priceMin` / `priceMax` (inclusive, e.g. `4.99`), `brand` (exact, case-insensitive), `page` (default 1), `pageSize` (default 20, max 100). Filters combine with AND. Bad parameters get `400` with `{ "error": { "code": "VALIDATION_ERROR", ... } }`.
   - How fuzzy a match can be is `pg_trgm.word_similarity_threshold`, set on the database by `initdb.sql`.
+- `GET /internal/products/{productId}` (ICD PCAT-INT-01) -- service-to-service, in `src/internal.ts`: a product's `id`, `sku`, `name`, `price`, `inventoryCount`, and `availability`, for the Cart Service to check when adding or adjusting a cart item. Requires `Authorization: Bearer <service token>` signed with `SERVICE_JWT_SECRET` with `sub: "cart"`, or it answers `401`. Unknown product (or a non-UUID ID): `404 RESOURCE_NOT_FOUND`. The gateway must never route `/internal/*`.
+
+## Configuration
+- `SERVICE_JWT_SECRET` -- HS256 secret for service-to-service tokens; must match the Cart Service's. Unset: every `/internal/*` request gets `401`. The integration deployment sets it for every service (`.devcontainer/docker-compose.yml`).
+
+Try PCAT-INT-01 directly (with `SERVICE_JWT_SECRET=dev-service-secret` in `services/product-search/.env`):
+
+```bash
+TOKEN=$(node -e 'console.log(require("jsonwebtoken").sign({sub:"cart"},"dev-service-secret"))')
+curl -H "Authorization: Bearer $TOKEN" localhost:3002/internal/products/00000000-0000-4000-b000-000000000008
+```
 
 ## Testing search and filtering
 ### 1. Unit tests (no database needed)

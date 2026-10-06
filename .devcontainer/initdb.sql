@@ -58,6 +58,38 @@ CREATE TABLE IF NOT EXISTS product_images (
 );
 CREATE INDEX IF NOT EXISTS product_images_product_idx ON product_images (product_id, sort_order);
 
+-- Cart Service (ICD CART-EXT-01..04, CART-INT-01..02). A cart belongs to
+-- either a registered user (the access token's `sub`) or a guest (identified by
+-- the SHA-256 of their X-Cart-Session-Token; the token itself is never stored).
+CREATE TABLE IF NOT EXISTS carts (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT,
+    session_token_hash TEXT UNIQUE,
+    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'CONVERTED', 'EXPIRED')),
+    -- Guest carts only: pushed forward on every use, EXPIRED once passed.
+    expires_at TIMESTAMP,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CHECK ((user_id IS NULL) <> (session_token_hash IS NULL))
+);
+-- At most one ACTIVE cart per registered user; a CONVERTED one is history.
+CREATE UNIQUE INDEX IF NOT EXISTS carts_active_user_idx ON carts (user_id) WHERE status = 'ACTIVE';
+
+-- No foreign key to products: the catalog belongs to the Product Search
+-- Service, which the Cart Service only reaches through PCAT-INT-01.
+CREATE TABLE IF NOT EXISTS cart_items (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    cart_id UUID NOT NULL REFERENCES carts (id) ON DELETE CASCADE,
+    product_id UUID NOT NULL,
+    -- Snapshotted from the catalog when the product is first added.
+    name TEXT NOT NULL,
+    unit_price_snapshot DECIMAL(10, 2) NOT NULL CHECK (unit_price_snapshot >= 0),
+    quantity INTEGER NOT NULL CHECK (quantity >= 1),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (cart_id, product_id)
+);
+
 -- Optional initial seed data
 INSERT INTO users (email, username) VALUES
     ('dev@example.com', 'Dev User');
