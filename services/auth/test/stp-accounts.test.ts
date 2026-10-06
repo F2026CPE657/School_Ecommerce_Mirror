@@ -13,7 +13,7 @@ import { addressBody, PASSWORD, testKeys, uniqueEmail, uniqueIp, useAuthHarness 
 // persistence, Cart Service) and TC-ACC-018/019 (order history,
 // Checkout/Order Service).
 
-const t = useAuthHarness('auth_test_accounts');
+const t = useAuthHarness();
 
 // STP TC-ACC-001 (FR-1.1): Verify a guest user can register a new account by
 // supplying email, password, and display name.
@@ -37,7 +37,7 @@ describe('TC-ACC-001: register a new account', () => {
     });
     expect(res.text).not.toMatch(/password/i);
 
-    const { rows } = await t.pool.query('SELECT email FROM auth.users WHERE id = $1', [res.body.user.id]);
+    const { rows } = await t.db.query('SELECT email FROM auth.users WHERE id = $1', [res.body.user.id]);
     expect(rows).toEqual([{ email }]);
   });
 
@@ -78,7 +78,7 @@ describe('TC-ACC-002: registration rejects missing required fields', () => {
     const email = uniqueEmail();
     await t.call('post', '/auth/register', { body: { email, displayName: 'Casey' } });
 
-    const { rows } = await t.pool.query('SELECT 1 FROM auth.users WHERE email = $1', [email]);
+    const { rows } = await t.db.query('SELECT 1 FROM auth.users WHERE email = $1', [email]);
     expect(rows).toHaveLength(0);
   });
 });
@@ -122,7 +122,7 @@ describe('TC-ACC-004: registration rejects an email already on file', () => {
     });
 
     expect(res.status).toBe(409);
-    const { rows } = await t.pool.query('SELECT 1 FROM auth.users WHERE email = $1', [user.email]);
+    const { rows } = await t.db.query('SELECT 1 FROM auth.users WHERE email = $1', [user.email]);
     expect(rows).toHaveLength(1);
   });
 });
@@ -258,7 +258,7 @@ describe('TC-ACC-008: expired or used verification tokens are rejected', () => {
 
   it('rejects an expired token and leaves the account unverified', async () => {
     const user = await t.register();
-    await t.pool.query(
+    await t.db.query(
       "UPDATE auth.email_verification_tokens SET expires_at = now() - interval '1 second' WHERE user_id = $1",
       [user.id],
     );
@@ -267,7 +267,7 @@ describe('TC-ACC-008: expired or used verification tokens are rejected', () => {
 
     expect(res.status).toBe(410);
     expect(res.body.error.code).toBe('TOKEN_EXPIRED');
-    const { rows } = await t.pool.query('SELECT email_verified FROM auth.users WHERE id = $1', [user.id]);
+    const { rows } = await t.db.query('SELECT email_verified FROM auth.users WHERE id = $1', [user.id]);
     expect(rows).toEqual([{ email_verified: false }]);
   });
 
@@ -447,7 +447,7 @@ describe('TC-ACC-013: lockout after three consecutive failures', () => {
     for (let i = 0; i < 3; i++) await login(user.email, 'Wr0ng!Pass');
     expect((await login(user.email, user.password)).status).toBe(423);
 
-    await t.pool.query(
+    await t.db.query(
       "UPDATE auth.auth_failure_counters SET locked_until = now() - interval '1 second' WHERE account_key = $1",
       [`account:${user.email}`],
     );
@@ -624,7 +624,7 @@ describe('TC-ACC-016: expired or used reset tokens are rejected', () => {
   it('rejects an expired token and leaves the password unchanged', async () => {
     const user = await t.register();
     const token = await resetToken(user.email);
-    await t.pool.query(
+    await t.db.query(
       "UPDATE auth.password_reset_tokens SET expires_at = now() - interval '1 second' WHERE user_id = $1",
       [user.id],
     );
@@ -684,7 +684,7 @@ describe("TC-ACC-020: logout invalidates the current session's refresh token", (
 
     await t.call('post', '/auth/logout', { token: user.accessToken, body: { refreshToken: user.refreshToken } });
 
-    const { rows } = await t.pool.query('SELECT revoked_at FROM auth.refresh_tokens WHERE jti = $1', [jti]);
-    expect(rows[0].revoked_at).toBeInstanceOf(Date);
+    const { rows } = await t.db.query<{ revoked_at: Date | null }>('SELECT revoked_at FROM auth.refresh_tokens WHERE jti = $1', [jti]);
+    expect(rows[0]!.revoked_at).toBeInstanceOf(Date);
   });
 });

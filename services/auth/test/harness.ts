@@ -1,20 +1,23 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
+import { PGlite } from '@electric-sql/pglite';
 import type { Express } from 'express';
-import type { Pool } from 'pg';
 import request from 'supertest';
 import { afterAll, beforeAll } from 'vitest';
-
-import { createPool } from '@ecommerce/shared';
 
 import { createApp } from '../src/app.ts';
 import type { AuthConfig, NotificationPayload, Notifier } from '../src/app.ts';
 
-// Shared setup for the STP test files. Each file gets its own throwaway
-// database on the dev postgres server, built from .devcontainer/initdb.sql, so
-// the tests exercise the real SQL (locks, single-use tokens, revocation)
-// rather than a stub.
+// Shared setup for the STP test files. Each file gets its own in-memory
+// database built from .devcontainer/initdb.sql, so the tests exercise the
+// real SQL (locks, single-use tokens, revocation) rather than a stub.
+//
+// The database is PGlite: the real PostgreSQL engine compiled to WebAssembly,
+// running inside the test process. That keeps the SQL honest without needing
+// a Postgres server, so the suite runs anywhere `npm test` does, including
+// the GitLab pipeline. It has one connection, so requests that arrive
+// together run one after the other.
 
 const INITDB_SQL = new URL('../../../.devcontainer/initdb.sql', import.meta.url);
 
@@ -41,14 +44,6 @@ export const testConfig: AuthConfig = {
 
 export const PASSWORD = 'Str0ng!Pw';
 
-/** Connection string for `database` on the server the PG* variables point at (default: the dev container's postgres). */
-function databaseUrl(database: string): string {
-  const user = encodeURIComponent(process.env.PGUSER ?? 'devuser');
-  const password = encodeURIComponent(process.env.PGPASSWORD ?? 'devpassword');
-  const host = process.env.PGHOST ?? 'postgres';
-  const port = process.env.PGPORT ?? '5432';
-  return `postgres://${user}:${password}@${host}:${port}/${database}`;
-}
 
 // Every request gets its own source IP unless a test picks one, so failed
 // logins in one test can't trip another test's per-IP lockout.
@@ -87,9 +82,9 @@ export interface Session {
 }
 
 export interface Harness {
-  /** The test database. Valid inside tests and hooks. */
-  pool: Pool;
-  /** The app, wired to `pool` and a notifier that records into `sent`. */
+  /** The test database, for setting up and checking rows directly. Valid inside tests and hooks. */
+  db: PGlite;
+  /** The app, wired to `db` and a notifier that records into `sent`. */
   app: Express;
   /** Every notification the app has sent, oldest first. */
   sent: NotificationPayload[];
@@ -105,50 +100,30 @@ export interface Harness {
 }
 
 /**
- * Registers beforeAll/afterAll hooks that create the database `name` (dropping
- * any leftover from an earlier run), load initdb.sql into it, and drop it at
- * the end. Returns the harness the tests use.
+ * Registers beforeAll/afterAll hooks that start a fresh in-memory database,
+ * load initdb.sql into it, and close it at the end. Returns the harness the
+ * tests use.
  */
-export function useAuthHarness(name: string): Harness {
-  let pool: Pool | undefined;
+export function useAuthHarness(): Harness {
+  let db: PGlite | undefined;
   let app: Express | undefined;
   const sent: NotificationPayload[] = [];
 
-  async function admin<T>(fn: (adminPool: Pool) => Promise<T>): Promise<T> {
-    const adminPool = createPool(databaseUrl('postgres'));
-    try {
-      return await fn(adminPool);
-    } finally {
-      await adminPool.end();
-    }
-  }
-
   beforeAll(async () => {
-    try {
-      await admin(async (db) => {
-        await db.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
-        await db.query(`CREATE DATABASE "${name}"`);
-      });
-    } catch (err) {
-      throw new Error(
-        `The auth tests need Postgres (PGHOST=${process.env.PGHOST ?? 'postgres'}). ` +
-          `In the dev container it's started for you; otherwise run: npm run db:up\n${String(err)}`,
-      );
-    }
-    pool = createPool(databaseUrl(name));
-    await pool.query(await readFile(INITDB_SQL, 'utf8'));
-    app = createApp(pool, { config: testConfig, notifier: { send: (payload) => void sent.push(payload) } });
-  });
+    db = new PGlite();
+    await db.exec(await readFile(INITDB_SQL, 'utf8'));
+    app = createApp(db, { config: testConfig, notifier: { send: (payload) => void sent.push(payload) } });
+    // Loading the WebAssembly engine takes a couple of seconds.
+  }, 30_000);
 
   afterAll(async () => {
-    await pool?.end();
-    await admin((db) => db.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));
+    await db?.close();
   });
 
   const harness: Harness = {
-    get pool() {
-      if (!pool) throw new Error('harness.pool used outside a test');
-      return pool;
+    get db() {
+      if (!db) throw new Error('harness.db used outside a test');
+      return db;
     },
     get app() {
       if (!app) throw new Error('harness.app used outside a test');
@@ -157,7 +132,7 @@ export function useAuthHarness(name: string): Harness {
     sent,
 
     appWithNotifier(notifier) {
-      return createApp(harness.pool, { config: testConfig, notifier });
+      return createApp(harness.db, { config: testConfig, notifier });
     },
 
     call(method, path, { body, token, ip } = {}) {

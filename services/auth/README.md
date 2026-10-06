@@ -9,7 +9,7 @@ Package `@ecommerce/auth`. Same shape as every service:
   - `stp-accounts.test.ts` -- STP §13.1 (TC-ACC-*)
   - `stp-security.test.ts` -- the other STP cases the Auth Service owns (TC-INT, TC-SEC, TC-REL, TC-DB, TC-CHK-004)
   - `beyond-stp.test.ts` -- behavior the ICD/OpenAPI require but no STP case covers
-  - These run against a real Postgres: each file creates and drops its own `auth_test_*` database on the server the `PG*` variables point at (the dev container's `postgres` by default; `npm run db:up` if it's not running).
+  - These run the real SQL against [PGlite](https://pglite.dev) -- the PostgreSQL engine compiled to WebAssembly, running inside the test process -- so they need no database server and pass anywhere `npm test` runs, including the GitLab pipeline. Each file gets a fresh in-memory database built from `.devcontainer/initdb.sql`.
 
 ## Commands (from the repo root)
 - `npm run dev -w @ecommerce/auth` -- run it in the dev container with reload on save

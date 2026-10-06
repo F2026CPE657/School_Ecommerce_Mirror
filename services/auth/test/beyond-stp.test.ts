@@ -8,7 +8,7 @@ import { addressBody, PASSWORD, uniqueEmail, useAuthHarness } from './harness.ts
 // instead of an STP ID. If the STP gains matching cases, move these into
 // stp-*.test.ts under the new IDs.
 
-const t = useAuthHarness('auth_test_beyond_stp');
+const t = useAuthHarness();
 
 // Not in STP. Source: implementation notes §7 ("Password-reset request returns
 // an identical response whether or not the submitted email is registered").

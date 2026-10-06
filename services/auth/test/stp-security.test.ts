@@ -19,7 +19,7 @@ import { addressBody, PASSWORD, testConfig, testKeys, uniqueEmail, useAuthHarnes
 // Not here: TC-SEC-003 (TLS 1.2+ is terminated at the API Gateway) and
 // TC-SEC-004 (card data never reaches the Auth Service).
 
-const t = useAuthHarness('auth_test_security');
+const t = useAuthHarness();
 
 const now = () => Math.floor(Date.now() / 1000);
 const b64url = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -117,7 +117,7 @@ describe('TC-INT-004: email outage does not block the core transaction', () => {
     const res = await request(app).post('/auth/register').send({ email, password: PASSWORD, displayName: 'Casey' });
 
     expect(res.status).toBe(201);
-    const { rows } = await t.pool.query('SELECT 1 FROM auth.users WHERE email = $1', [email]);
+    const { rows } = await t.db.query('SELECT 1 FROM auth.users WHERE email = $1', [email]);
     expect(rows).toHaveLength(1);
     if (how !== 'never responds') {
       await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining('EMAIL_VERIFICATION'), expect.any(Error)));
@@ -159,7 +159,7 @@ describe('TC-INT-007: JWT issuance and verification (claims and expiration)', ()
     expect(Object.keys(claims).sort()).toEqual(['exp', 'iat', 'iss', 'jti', 'sub', 'token_type']);
     expect(claims).toMatchObject({ sub: user.id, token_type: 'refresh', iss: ISSUER });
     expect((claims.exp as number) - (claims.iat as number)).toBe(604_800);
-    const { rows } = await t.pool.query('SELECT user_id, revoked_at FROM auth.refresh_tokens WHERE jti = $1', [claims.jti]);
+    const { rows } = await t.db.query('SELECT user_id, revoked_at FROM auth.refresh_tokens WHERE jti = $1', [claims.jti]);
     expect(rows).toEqual([{ user_id: user.id, revoked_at: null }]);
   });
 
@@ -240,6 +240,10 @@ describe('TC-INT-007: JWT issuance and verification (claims and expiration)', ()
 // STP TC-INT-008 (SRS §3.1.3 / §3.4, PostgreSQL / Docker): Verify the
 // application connects to the containerized PostgreSQL instance and
 // reconnects gracefully after a transient connectivity loss.
+//
+// Here: the service degrades and recovers with its database. That the shared
+// connection pool survives the server dropping its connections is tested in
+// packages/shared/test/db.test.ts.
 describe('TC-INT-008: PostgreSQL connectivity and reconnection', () => {
   it('reports ready when connected', async () => {
     const res = await t.call('get', '/ready');
@@ -248,24 +252,28 @@ describe('TC-INT-008: PostgreSQL connectivity and reconnection', () => {
     expect(res.text).toBe('up');
   });
 
-  it('keeps serving after the database drops every connection', async () => {
+  it('degrades while the database is unreachable and recovers when it returns', async () => {
     const user = await t.register();
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    // Run queries side by side so the pool opens several connections and keeps
-    // them idle, then have the server kill every one but the one asking.
-    await Promise.all([1, 2, 3, 4].map(() => t.pool.query('SELECT pg_sleep(0.05)')));
-    const { rows } = await t.pool.query(
-      'SELECT count(*)::int AS killed FROM (SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()) k',
-    );
-    expect(rows[0].killed).toBeGreaterThan(0);
-    // Give the dead connections' error events time to arrive.
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    // The real database behind a switch that makes every query fail like a
+    // lost connection.
+    let connected = true;
+    const flaky = {
+      query: (text: string, values?: unknown[]) =>
+        connected ? t.db.query(text, values) : Promise.reject(new Error('Connection terminated unexpectedly')),
+    };
+    const app = createApp(flaky, { config: testConfig, notifier: { send() {} } });
+    const login = () => request(app).post('/auth/login').send({ email: user.email, password: user.password });
 
-    // The pool must drop the dead connections and open new ones.
-    await vi.waitFor(async () => expect((await t.call('get', '/ready')).status).toBe(200), { timeout: 5_000 });
-    const res = await t.call('post', '/auth/login', { body: { email: user.email, password: user.password } });
+    connected = false;
+    expect((await request(app).get('/ready')).status).toBe(503);
+    const down = await login();
+    expect(down.status).toBe(500);
+    expect(down.body.error.code).toBe('INTERNAL_ERROR');
 
-    expect(res.status).toBe(200);
+    connected = true;
+    expect((await request(app).get('/ready')).status).toBe(200);
+    expect((await login()).status).toBe(200);
     log.mockRestore();
   });
 });
@@ -328,19 +336,19 @@ describe('TC-SEC-002: only salted password hashes are stored', () => {
   it('stores a bcrypt hash, not the password', async () => {
     const user = await t.register();
 
-    const { rows } = await t.pool.query('SELECT password_hash FROM auth.users WHERE id = $1', [user.id]);
+    const { rows } = await t.db.query<{ password_hash: string }>('SELECT password_hash FROM auth.users WHERE id = $1', [user.id]);
 
-    expect(rows[0].password_hash).toMatch(/^\$2[aby]\$\d\d\$/);
-    expect(rows[0].password_hash).not.toContain(user.password);
+    expect(rows[0]!.password_hash).toMatch(/^\$2[aby]\$\d\d\$/);
+    expect(rows[0]!.password_hash).not.toContain(user.password);
   });
 
   it('salts each hash: the same password gives different hashes', async () => {
     const a = await t.register();
     const b = await t.register();
 
-    const { rows } = await t.pool.query('SELECT password_hash FROM auth.users WHERE id = ANY($1::uuid[])', [[a.id, b.id]]);
+    const { rows } = await t.db.query<{ password_hash: string }>('SELECT password_hash FROM auth.users WHERE id = ANY($1::uuid[])', [[a.id, b.id]]);
 
-    expect(rows[0].password_hash).not.toBe(rows[1].password_hash);
+    expect(rows[0]!.password_hash).not.toBe(rows[1]!.password_hash);
   });
 
   it('stores the new password hashed after a reset', async () => {
@@ -349,10 +357,10 @@ describe('TC-SEC-002: only salted password hashes are stored', () => {
     const token = t.lastEmail(user.email, 'PASSWORD_RESET')!.data.token;
     await t.call('post', '/auth/password-reset/confirm', { body: { token, newPassword: 'N3w!Passw0rd' } });
 
-    const { rows } = await t.pool.query('SELECT password_hash FROM auth.users WHERE id = $1', [user.id]);
+    const { rows } = await t.db.query<{ password_hash: string }>('SELECT password_hash FROM auth.users WHERE id = $1', [user.id]);
 
-    expect(rows[0].password_hash).toMatch(/^\$2[aby]\$/);
-    expect(rows[0].password_hash).not.toContain('N3w!Passw0rd');
+    expect(rows[0]!.password_hash).toMatch(/^\$2[aby]\$/);
+    expect(rows[0]!.password_hash).not.toContain('N3w!Passw0rd');
   });
 
   it('never returns the password or its hash', async () => {
@@ -391,7 +399,7 @@ describe('TC-SEC-005: SQL injection and XSS inputs are handled safely', () => {
 
     const user = await t.register({ displayName });
 
-    const { rows } = await t.pool.query('SELECT display_name FROM auth.users WHERE id = $1', [user.id]);
+    const { rows } = await t.db.query('SELECT display_name FROM auth.users WHERE id = $1', [user.id]);
     expect(rows).toEqual([{ display_name: displayName }]);
   });
 
@@ -607,7 +615,7 @@ describe('TC-DB-001: referential integrity in the auth schema', () => {
     ['password_reset_tokens', "INSERT INTO auth.password_reset_tokens (token, user_id, expires_at) VALUES ('t', $1, now())"],
     ['refresh_tokens', 'INSERT INTO auth.refresh_tokens (jti, user_id, issued_at, expires_at) VALUES (gen_random_uuid(), $1, now(), now())'],
   ])('refuses a %s row for a user that does not exist', async (_table, sql) => {
-    await expect(t.pool.query(sql, [randomUUID()])).rejects.toMatchObject({ code: '23503' }); // foreign_key_violation
+    await expect(t.db.query(sql, [randomUUID()])).rejects.toMatchObject({ code: '23503' }); // foreign_key_violation
   });
 
   it("removes a deleted user's addresses, tokens, and sessions with them", async () => {
@@ -615,10 +623,10 @@ describe('TC-DB-001: referential integrity in the auth schema', () => {
     await t.call('post', '/auth/addresses', { token: user.accessToken, body: addressBody() });
     await t.call('post', '/auth/password-reset/request', { body: { email: user.email } });
 
-    await t.pool.query('DELETE FROM auth.users WHERE id = $1', [user.id]);
+    await t.db.query('DELETE FROM auth.users WHERE id = $1', [user.id]);
 
     for (const table of ['addresses', 'email_verification_tokens', 'password_reset_tokens', 'refresh_tokens']) {
-      const { rows } = await t.pool.query(`SELECT 1 FROM auth.${table} WHERE user_id = $1`, [user.id]);
+      const { rows } = await t.db.query(`SELECT 1 FROM auth.${table} WHERE user_id = $1`, [user.id]);
       expect(rows, table).toHaveLength(0);
     }
   });
@@ -627,7 +635,7 @@ describe('TC-DB-001: referential integrity in the auth schema', () => {
     const user = await t.register();
 
     await expect(
-      t.pool.query("INSERT INTO auth.users (email, password_hash, display_name) VALUES ($1, 'x', 'x')", [user.email]),
+      t.db.query("INSERT INTO auth.users (email, password_hash, display_name) VALUES ($1, 'x', 'x')", [user.email]),
     ).rejects.toMatchObject({ code: '23505' }); // unique_violation
   });
 });
