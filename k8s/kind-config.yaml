@@ -1,0 +1,24 @@
+# The local Kubernetes cluster that `bash k8s/up.sh` creates with kind
+# ("Kubernetes IN Docker"): each cluster node is a Docker container, and the
+# pods run inside it.
+#
+# kind only reads this file when it CREATES the cluster. After editing it,
+# recreate the cluster: bash k8s/down.sh && bash k8s/up.sh
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: ecommerce
+nodes:
+  # One node is plenty for local testing, and keeps memory use low.
+  - role: control-plane
+    # Publishes a port of the node container on the laptop, like
+    # `docker run -p`. The gateway's Service (gateway.yaml) is a NodePort on
+    # 30080, so this makes the gateway http://localhost:8081.
+    #
+    # 8081 so it doesn't clash with the gateway from `npm run integrate`
+    # (8080) or `npm run dev` (3000).
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 8081
+        # Only reachable from this laptop, not from others on the network.
+        listenAddress: "127.0.0.1"
+        protocol: TCP

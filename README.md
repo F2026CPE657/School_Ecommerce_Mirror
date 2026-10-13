@@ -77,6 +77,14 @@ The containers use their own database, `integrationdb`, on the same postgres ser
 
 These containers are the `integration` profile in `.devcontainer/docker-compose.yml`, so opening or rebuilding the dev container still starts only `app` and `postgres`.
 
+# Kubernetes: the Local Cluster
+To run all six containers (the five services plus Postgres) in a real Kubernetes cluster on your laptop, use [kind](https://kind.sigs.k8s.io/). From Git Bash (on Windows) or a terminal on your laptop, not the dev container:
+
+- `bash k8s/up.sh` -- creates the cluster if needed, builds and deploys everything, and resets the database. The gateway is then at `http://localhost:8081`.
+- `bash k8s/status.sh`, `bash k8s/reset-db.sh`, `bash k8s/down.sh` -- check it, reset the database, or delete the cluster.
+
+See [k8s/README.md](k8s/README.md) for prerequisites, a walkthrough of each manifest, and troubleshooting.
+
 # Initialization
 The initial automatic setup has three main parts. 
 

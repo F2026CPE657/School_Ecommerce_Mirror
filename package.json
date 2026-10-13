@@ -21,6 +21,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
     "test:integration": "vitest run --root integration",
     "db:up": "bash .devcontainer/scripts/db-up.sh",
     "db:down": "bash .devcontainer/scripts/db-down.sh",
@@ -39,6 +40,7 @@
     "@types/node": "^26.4.1",
     "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
+    "@vitest/coverage-v8": "^5.0.0",
     "supertest": "^7.2.2",
     "typescript": "^7.0.2",
     "vitest": "^5.0.0"
