@@ -6,7 +6,7 @@ This is an npm workspaces monorepo. Run `npm install` once at the root; it links
 
 - `services/gateway/` -- the API gateway (`@ecommerce/gateway`), the public entry point.
 - `services/auth/`, `services/product-search/`, `services/cart/`, `services/checkout/` -- one service per capability thread. Stubs for now (health endpoints only); each folder's README has its commands.
-- `packages/shared/` -- code every service uses (`@ecommerce/shared`): the postgres pool, the `Db` interface, the health endpoints, the 404/error handlers, and server startup. Test stubs live in `@ecommerce/shared/testing`.
+- `packages/shared/` -- code every service uses (`@ecommerce/shared`): the postgres pool, the `Db` interface, the health endpoints, the 404/error handlers, service-to-service token signing and checking, and server startup. Test stubs live in `@ecommerce/shared/testing`.
 
 | Service | Dev container port | Container port |
 |---|---|---|
