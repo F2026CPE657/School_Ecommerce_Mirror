@@ -9,3 +9,4 @@ coverage/
 
 # Local environment overrides
 .env
+./claude
