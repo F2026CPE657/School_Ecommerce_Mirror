@@ -90,6 +90,109 @@ CREATE TABLE IF NOT EXISTS cart_items (
     UNIQUE (cart_id, product_id)
 );
 
+-- Checkout/Order Service (Checkout ICD CHK-EXT-01..08). The cart, cart_items,
+-- and products tables above are read and updated by Checkout only inside the
+-- order-placement transaction (ICD §4.3, CART-INT-01/02, PCAT-INT-02).
+
+-- One wizard session per cart (ICD §4.2, FR-4.1). Re-submitting an earlier
+-- step clears the columns of the later ones.
+CREATE TABLE IF NOT EXISTS checkout_sessions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    cart_id UUID NOT NULL UNIQUE REFERENCES carts (id) ON DELETE CASCADE,
+    -- The access token's `sub`; NULL for a guest checkout.
+    user_id TEXT,
+    step TEXT NOT NULL CHECK (step IN ('ADDRESS_COMPLETE', 'PAYMENT_COMPLETE', 'REVIEWED', 'CONFIRMED', 'EXPIRED')),
+    shipping_address JSONB NOT NULL,
+    address_validation TEXT NOT NULL CHECK (address_validation IN ('VERIFIED', 'NORMALIZED', 'UNVERIFIED')),
+    contact_email TEXT,
+    -- Display attributes only (method, brand, last4, expiry); never card data.
+    payment_method JSONB,
+    -- The gateway's opaque single-use token (FR-4.5); cleared once used.
+    payment_token TEXT,
+    summary_version TEXT,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- FR-4.8: a placed order. Prices and the shipping address are snapshots taken
+-- at confirmation and never change afterwards.
+CREATE TABLE IF NOT EXISTS orders (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    -- The access token's `sub`; NULL for a guest order, which never appears in
+    -- order history (FR-1.15).
+    user_id TEXT,
+    -- One order per cart (FR-3.9).
+    cart_id UUID NOT NULL UNIQUE,
+    contact_email TEXT,
+    status TEXT NOT NULL DEFAULT 'PLACED' CHECK (status IN ('PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED')),
+    subtotal DECIMAL(10, 2) NOT NULL CHECK (subtotal >= 0),
+    tax DECIMAL(10, 2) NOT NULL CHECK (tax >= 0),
+    shipping_fee DECIMAL(10, 2) NOT NULL CHECK (shipping_fee >= 0),
+    total DECIMAL(10, 2) NOT NULL CHECK (total >= 0),
+    currency CHAR(3) NOT NULL,
+    ship_line1 TEXT NOT NULL,
+    ship_line2 TEXT,
+    ship_city TEXT NOT NULL,
+    ship_region TEXT NOT NULL,
+    ship_postal_code TEXT NOT NULL,
+    ship_country CHAR(2) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    status_updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS orders_user_created_idx ON orders (user_id, created_at DESC);
+
+-- No foreign key to products, as with cart_items: the line keeps its name and
+-- price even if the product later changes or disappears (TC-DB-004).
+CREATE TABLE IF NOT EXISTS order_items (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    order_id UUID NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    product_id UUID NOT NULL,
+    name TEXT NOT NULL,
+    quantity INTEGER NOT NULL CHECK (quantity >= 1),
+    unit_price DECIMAL(10, 2) NOT NULL CHECK (unit_price >= 0),
+    line_total DECIMAL(10, 2) NOT NULL CHECK (line_total >= 0),
+    UNIQUE (order_id, position)
+);
+
+-- FR-4.10: every status an order has been in, oldest first.
+CREATE TABLE IF NOT EXISTS order_status_history (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    order_id UUID NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED')),
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS order_status_history_order_idx ON order_status_history (order_id, changed_at);
+
+-- FR-4.6: the payment authorized for an order. Masked display fields only;
+-- no card number, CVV, or payment token is ever stored.
+CREATE TABLE IF NOT EXISTS payments (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    order_id UUID NOT NULL UNIQUE REFERENCES orders (id) ON DELETE CASCADE,
+    gateway_reference TEXT NOT NULL,
+    method TEXT NOT NULL,
+    brand TEXT,
+    last4 CHAR(4),
+    expiry_month INTEGER,
+    expiry_year INTEGER,
+    status TEXT NOT NULL CHECK (status IN ('AUTHORIZED', 'CAPTURED', 'VOIDED')),
+    amount DECIMAL(10, 2) NOT NULL CHECK (amount >= 0),
+    currency CHAR(3) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- ICD §9.6: confirmOrder's Idempotency-Key, kept 24 hours. The identity and
+-- request body are stored as SHA-256 hashes; `response` is the original 201 body.
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    key UUID PRIMARY KEY,
+    identity_hash TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    order_id UUID NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
+    response JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Optional initial seed data
 INSERT INTO users (email, username) VALUES
     ('dev@example.com', 'Dev User');

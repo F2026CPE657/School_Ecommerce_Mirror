@@ -1,21 +1,35 @@
 import express from 'express';
 import type { Express } from 'express';
 
-import { createHealthRouter, errorHandler, notFoundHandler } from '@ecommerce/shared';
-import type { Db } from '@ecommerce/shared';
+import { createHealthRouter, notFoundHandler } from '@ecommerce/shared';
+
+import { createCheckoutRouter } from './checkout.ts';
+import type { CheckoutDependencies } from './checkout.ts';
+import type { TransactionalDb } from './db.ts';
+import { checkoutErrorHandler } from './errors.ts';
+import { createOrdersRouter } from './orders.ts';
+
+export type CheckoutOptions = CheckoutDependencies;
 
 /**
- * Builds the Express app. The database is injected so tests can supply a stub.
+ * Builds the Express app. The database and every external dependency (Payment
+ * Gateway, address validation, Auth Service, email) are injected so tests can
+ * supply stubs.
+ *
+ * Rate limiting (429 RATE_LIMITED) and TLS are Routing Layer controls and are
+ * not implemented here.
  */
-export function createApp(db: Db): Express {
+export function createApp(db: TransactionalDb, options: CheckoutOptions): Express {
   const app = express();
 
   app.use(createHealthRouter(db));
 
-  // checkout routes go here.
+  app.use(express.json());
+  app.use(createCheckoutRouter(db, options));
+  app.use(createOrdersRouter(db, options.tokens));
 
   app.use(notFoundHandler);
-  app.use(errorHandler);
+  app.use(checkoutErrorHandler);
 
   return app;
 }
