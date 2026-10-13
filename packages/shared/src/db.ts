@@ -25,7 +25,7 @@ export interface User {
  * Override with the standard PG* environment variables (or a .env file).
  */
 export function createPool(): Pool {
-  return new Pool({
+  const pool = new Pool({
     host: process.env.PGHOST ?? 'postgres',
     port: Number(process.env.PGPORT ?? 5432),
     user: process.env.PGUSER ?? 'devuser',
@@ -34,4 +34,15 @@ export function createPool(): Pool {
     // Fail fast so /ready answers "down" promptly instead of hanging.
     connectionTimeoutMillis: 2_000,
   });
+
+  // An idle pooled connection can die on its own (e.g. postgres restarts).
+  // pg reports that as an 'error' event, and an unhandled 'error' event
+  // crashes the process. Log it instead: the pool drops the dead connection,
+  // opens a new one on the next query, and /ready reports "down" until the
+  // database is back.
+  pool.on('error', (err) => {
+    console.error('idle database connection failed:', err.message);
+  });
+
+  return pool;
 }
