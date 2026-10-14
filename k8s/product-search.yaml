@@ -1,0 +1,57 @@
+# The product-search service. Only reachable inside the cluster, at http://product-search:3000.
+# Same pattern as gateway.yaml, which explains each part.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: product-search
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: product-search
+  template:
+    metadata:
+      labels:
+        app: product-search
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: product-search
+          image: ecommerce/product-search:kind
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 3000
+          envFrom:
+            - configMapRef: { name: database-config }
+            - secretRef: { name: database-credentials }
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: product-search
+spec:
+  selector:
+    app: product-search
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http

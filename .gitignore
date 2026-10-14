@@ -4,5 +4,8 @@ node_modules/
 # Compiled output
 dist/
 
+# Test coverage reports
+coverage/
+
 # Local environment overrides
 .env

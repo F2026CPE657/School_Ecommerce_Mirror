@@ -1,0 +1,7 @@
+# A namespace groups this project's resources, so `kubectl get pods -n
+# ecommerce` shows just ours (not kind's own system pods), and deleting the
+# namespace would remove everything we deployed.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ecommerce

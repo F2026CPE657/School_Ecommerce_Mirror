@@ -15,11 +15,11 @@ describe('createPool', () => {
   it('survives an idle connection being dropped by the server, and logs it', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     // Creating a pool doesn't connect, so no database is needed.
-    const pool = createPool('postgres://user:pass@127.0.0.1:1/none');
+    const pool = createPool();
 
     // What pg emits when the server terminates an idle connection.
     expect(() => pool.emit('error', new Error('terminating connection due to administrator command'))).not.toThrow();
-    expect(log).toHaveBeenCalledWith(expect.stringContaining('idle connection lost'), expect.stringContaining('terminating'));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('idle database connection failed'), expect.stringContaining('terminating'));
 
     await pool.end();
   });

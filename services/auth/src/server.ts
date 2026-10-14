@@ -4,10 +4,9 @@ import { createPool, startServer } from '@ecommerce/shared';
 
 import { configFromEnv, consoleNotifier, createApp } from './app.ts';
 
-// AUTH_DB_URL (a postgres:// connection string) takes precedence over the PG*
-// variables the other services use. The auth schema itself comes from
-// .devcontainer/initdb.sql, like every other table.
-const pool = createPool(process.env.AUTH_DB_URL);
+// Connects with the PG* variables, like every other service. The auth schema
+// itself comes from .devcontainer/initdb.sql, like every other table.
+const pool = createPool();
 
 // Read once at startup, so a bad setting (e.g. ACCESS_TOKEN_TTL_SECONDS=abc)
 // stops the service here instead of on the first request.

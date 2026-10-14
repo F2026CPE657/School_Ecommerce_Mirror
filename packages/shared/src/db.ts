@@ -26,9 +26,8 @@ export interface User {
  * pass a connection string (postgres://user:pass@host:port/db), whose values
  * take precedence over those.
  */
-export function createPool(connectionString?: string): Pool {
+export function createPool(): Pool {
   const pool = new Pool({
-    connectionString,
     host: process.env.PGHOST ?? 'postgres',
     port: Number(process.env.PGPORT ?? 5432),
     user: process.env.PGUSER ?? 'devuser',
@@ -37,12 +36,15 @@ export function createPool(connectionString?: string): Pool {
     // Fail fast so /ready answers "down" promptly instead of hanging.
     connectionTimeoutMillis: 2_000,
   });
-  // An idle connection the server drops (postgres restart, network blip,
-  // `npm run db:reset`) is reported here. The pool has already discarded it
-  // and opens a new one on the next query; without a listener, Node treats
-  // the event as an uncaught exception and the whole service crashes.
+
+  // An idle pooled connection can die on its own (e.g. postgres restarts).
+  // pg reports that as an 'error' event, and an unhandled 'error' event
+  // crashes the process. Log it instead: the pool drops the dead connection,
+  // opens a new one on the next query, and /ready reports "down" until the
+  // database is back.
   pool.on('error', (err) => {
-    console.error('database: idle connection lost (the pool will reconnect):', err.message);
+    console.error('idle database connection failed:', err.message);
   });
+
   return pool;
 }

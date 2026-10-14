@@ -20,8 +20,9 @@
 The Auth Service owns and exclusively accesses a dedicated `auth` schema
 within the shared, Dockerized PostgreSQL instance. No other microservice
 connects to this schema directly. Connect over TCP with a standard
-PostgreSQL client library (e.g. `pg`), with the connection string supplied
-via the `AUTH_DB_URL` environment variable — never hard-coded.
+PostgreSQL client library (e.g. `pg`), with connection settings supplied
+via the standard `PG*` environment variables (`PGHOST`, `PGPORT`, `PGUSER`,
+`PGPASSWORD`, `PGDATABASE`), like every other service — never hard-coded.
 
 | Table | Key Columns | Purpose / Notes |
 |---|---|---|

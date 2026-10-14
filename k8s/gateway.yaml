@@ -1,0 +1,93 @@
+# The API gateway: the public entry point, reachable from the laptop at
+# http://localhost:8081. auth.yaml, product-search.yaml, cart.yaml, and
+# checkout.yaml follow the same pattern; the comments here explain it.
+
+# --- Deployment ---------------------------------------------------------------
+# Keeps the requested number of pods running from the pod template below, and
+# replaces them one at a time when the template (or `kubectl rollout restart`)
+# changes.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+spec:
+  replicas: 1
+  # Which pods belong to this Deployment: the ones with this label.
+  selector:
+    matchLabels:
+      app: gateway
+  template:
+    metadata:
+      labels:
+        app: gateway
+    spec:
+      # The image runs as the "node" user (uid 1000). Kubernetes can only
+      # verify runAsNonRoot against a numeric uid, hence runAsUser.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: gateway
+          # Built from the root Dockerfile (SERVICE=gateway) and loaded into
+          # kind by up.sh. See database.yaml for why imagePullPolicy is Never.
+          image: ecommerce/gateway:kind
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 3000
+          # PG* settings (database.yaml), plus where the other services are:
+          # each one's Service name, which cluster DNS resolves.
+          envFrom:
+            - configMapRef: { name: database-config }
+            - secretRef: { name: database-credentials }
+          env:
+            - name: AUTH_URL
+              value: http://auth:3000
+            - name: PRODUCT_SEARCH_URL
+              value: http://product-search:3000
+            - name: CART_URL
+              value: http://cart:3000
+            - name: CHECKOUT_URL
+              value: http://checkout:3000
+          # Kubernetes ignores the Dockerfile's HEALTHCHECK; these replace it.
+          # Readiness (/ready: can reach the database): while failing, the pod
+          # gets no traffic from its Service. Liveness (/health: the process
+          # is up): if it fails 3 times in a row, the container is restarted.
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          # requests: what the scheduler reserves for the pod. limits: the
+          # most it may use; going over the memory limit restarts it.
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          # Least privilege: the app needs no root, no extra Linux
+          # capabilities, and never writes to its own filesystem.
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+# --- Service ------------------------------------------------------------------
+# A stable name and IP in front of the Deployment's pods (which come and go).
+# Other pods reach it at http://gateway:3000. NodePort additionally opens
+# port 30080 on the node, which kind-config.yaml publishes as localhost:8081.
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+spec:
+  type: NodePort
+  selector:
+    app: gateway
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+      nodePort: 30080
