@@ -1,0 +1,760 @@
+openapi: 3.0.3
+info:
+  title: FreshCart Auth Service API
+  description: >
+    REST interface for the FreshCart Auth Service: registration, email verification,
+    authentication, token refresh/logout, password reset, profile management, and
+    saved-address management. Generated from the FreshCart Auth Service Interface
+    Control Document (ICD), Version 1.0, which remains the source of truth for
+    interface behavior, error semantics, and traceability to the FreshCart SRS,
+    SDD, and STP. Endpoints under /internal are internal, service-to-service
+    interfaces not reachable through the public API Gateway; they are documented
+    here for completeness (ICD §4.5) but require a service-to-service bearer JWT
+    that end clients cannot obtain.
+  version: "1.0.0"
+  contact:
+    name: FreshCart QA / Architecture Team
+externalDocs:
+  description: FreshCart Auth Service ICD v1.0
+  url: https://internal.freshcart.example/docs/auth-service-icd
+
+servers:
+  - url: https://api.freshcart.example
+    description: Public API Gateway (routes /auth/* to the Auth Service)
+  - url: http://auth-service.internal:8080
+    description: Internal container network (routes /internal/* directly; not exposed through the Gateway)
+
+tags:
+  - name: Registration and Verification
+  - name: Authentication and Sessions
+  - name: Password Reset
+  - name: Profile and Addresses
+  - name: Internal
+    description: Service-to-service interfaces (ICD §4.5), not exposed through the API Gateway.
+
+security:
+  - {}
+
+paths:
+  /auth/register:
+    post:
+      tags: [Registration and Verification]
+      operationId: registerAccount
+      summary: Register Account
+      description: >
+        Registers a new guest user as a Registered Customer (ICD AUTH-EXT-01).
+        Triggers a verification email via the Notification Component (ICD §4.4).
+      x-interface-id: AUTH-EXT-01
+      x-traces-to: [FR-1.1, FR-1.2, FR-1.3, FR-1.4, FR-1.5, FR-1.6]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: Account created; account is unverified until AUTH-EXT-02 succeeds.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user:
+                    $ref: '#/components/schemas/User'
+        '400':
+          description: VALIDATION_ERROR
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: EMAIL_ALREADY_EXISTS
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/verify:
+    post:
+      tags: [Registration and Verification]
+      operationId: verifyEmail
+      summary: Verify Email Address
+      description: Confirms a user's email address using a time-limited, single-use token (ICD AUTH-EXT-02).
+      x-interface-id: AUTH-EXT-02
+      x-traces-to: [FR-1.2]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+                  description: Opaque verification token.
+      responses:
+        '200':
+          description: Email verified.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  verified:
+                    type: boolean
+                    example: true
+                  userId:
+                    type: string
+                    format: uuid
+        '400':
+          description: TOKEN_INVALID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '410':
+          description: TOKEN_EXPIRED (or already used)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/login:
+    post:
+      tags: [Authentication and Sessions]
+      operationId: login
+      summary: Authenticate (Login)
+      description: >
+        Authenticates by email and password and issues an access/refresh token
+        pair (ICD AUTH-EXT-03). Never discloses whether the email or password
+        was incorrect; locks/throttles after 3 consecutive failures.
+      x-interface-id: AUTH-EXT-03
+      x-traces-to: [FR-1.7, FR-1.9, FR-1.10, FR-1.11]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                  format: password
+      responses:
+        '200':
+          description: Authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '401':
+          description: INVALID_CREDENTIALS
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '423':
+          description: ACCOUNT_LOCKED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/refresh:
+    post:
+      tags: [Authentication and Sessions]
+      operationId: refreshAccessToken
+      summary: Refresh Access Token
+      description: Exchanges a valid, non-revoked refresh token for a new access token (ICD AUTH-EXT-04).
+      x-interface-id: AUTH-EXT-04
+      x-traces-to: [FR-1.8]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken:
+                  type: string
+      responses:
+        '200':
+          description: New access token issued.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accessToken:
+                    type: string
+                  tokenType:
+                    type: string
+                    example: Bearer
+                  expiresIn:
+                    type: integer
+                    example: 900
+        '401':
+          description: TOKEN_INVALID or TOKEN_EXPIRED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/logout:
+    post:
+      tags: [Authentication and Sessions]
+      operationId: logout
+      summary: Logout
+      description: Invalidates the current session's refresh token (ICD AUTH-EXT-05).
+      x-interface-id: AUTH-EXT-05
+      x-traces-to: [FR-1.17]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken:
+                  type: string
+      responses:
+        '204':
+          description: Logged out; refresh token revoked.
+        '400':
+          description: TOKEN_INVALID (refresh token does not belong to caller or already revoked)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: UNAUTHORIZED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/password-reset/request:
+    post:
+      tags: [Password Reset]
+      operationId: requestPasswordReset
+      summary: Request Password Reset
+      description: >
+        Requests a password-reset email. Response is identical regardless of
+        whether the email is registered, to prevent account enumeration
+        (ICD AUTH-EXT-06).
+      x-interface-id: AUTH-EXT-06
+      x-traces-to: [FR-1.13]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+      responses:
+        '202':
+          description: Accepted (identical response whether or not the account exists).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "If an account with that email exists, a reset link has been sent."
+        '400':
+          description: VALIDATION_ERROR
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/password-reset/confirm:
+    post:
+      tags: [Password Reset]
+      operationId: confirmPasswordReset
+      summary: Confirm Password Reset
+      description: Sets a new password using a previously issued reset token (ICD AUTH-EXT-07).
+      x-interface-id: AUTH-EXT-07
+      x-traces-to: [FR-1.13]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, newPassword]
+              properties:
+                token:
+                  type: string
+                newPassword:
+                  type: string
+                  format: password
+                  description: Must satisfy the password complexity policy (ICD Table 5-3).
+      responses:
+        '200':
+          description: Password reset; all outstanding refresh tokens revoked.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+        '400':
+          description: TOKEN_INVALID or VALIDATION_ERROR
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '410':
+          description: TOKEN_EXPIRED (or already used)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/profile:
+    get:
+      tags: [Profile and Addresses]
+      operationId: getProfile
+      summary: Retrieve Profile
+      description: Returns the authenticated user's own profile (ICD AUTH-EXT-08).
+      x-interface-id: AUTH-EXT-08
+      x-traces-to: [FR-1.12]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Profile retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          description: UNAUTHORIZED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    put:
+      tags: [Profile and Addresses]
+      operationId: updateProfile
+      summary: Update Profile
+      description: Updates display name and/or contact phone (ICD AUTH-EXT-09).
+      x-interface-id: AUTH-EXT-09
+      x-traces-to: [FR-1.12]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                displayName:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                contactPhone:
+                  type: string
+                  nullable: true
+      responses:
+        '200':
+          description: Profile updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          description: VALIDATION_ERROR
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: UNAUTHORIZED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/addresses:
+    get:
+      tags: [Profile and Addresses]
+      operationId: listAddresses
+      summary: List Saved Addresses
+      description: Returns all saved addresses for the authenticated user (ICD AUTH-EXT-10).
+      x-interface-id: AUTH-EXT-10
+      x-traces-to: [FR-1.12, FR-4.2]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Addresses retrieved.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  addresses:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Address'
+        '401':
+          description: UNAUTHORIZED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      tags: [Profile and Addresses]
+      operationId: addAddress
+      summary: Add Saved Address
+      description: Creates a new saved shipping address (ICD AUTH-EXT-11).
+      x-interface-id: AUTH-EXT-11
+      x-traces-to: [FR-1.12, FR-4.2]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddressInput'
+      responses:
+        '201':
+          description: Address created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Address'
+        '400':
+          description: VALIDATION_ERROR
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: UNAUTHORIZED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/addresses/{addressId}:
+    parameters:
+      - name: addressId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      tags: [Profile and Addresses]
+      operationId: updateAddress
+      summary: Update Saved Address
+      description: Updates an address owned by the authenticated user (ICD AUTH-EXT-12).
+      x-interface-id: AUTH-EXT-12
+      x-traces-to: [FR-1.12]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddressInputPartial'
+      responses:
+        '200':
+          description: Address updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Address'
+        '400':
+          description: VALIDATION_ERROR
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: UNAUTHORIZED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: FORBIDDEN (address not owned by the caller)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: RESOURCE_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      tags: [Profile and Addresses]
+      operationId: deleteAddress
+      summary: Delete Saved Address
+      description: Deletes an address owned by the authenticated user (ICD AUTH-EXT-13).
+      x-interface-id: AUTH-EXT-13
+      x-traces-to: [FR-1.12]
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Address deleted.
+        '401':
+          description: UNAUTHORIZED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: FORBIDDEN (address not owned by the caller)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: RESOURCE_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /internal/addresses/{addressId}:
+    parameters:
+      - name: addressId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Internal]
+      operationId: internalGetAddress
+      summary: Retrieve Saved Address (Service-to-Service)
+      description: >
+        Not exposed through the API Gateway. Invoked by the Checkout/Order
+        Service to resolve a saved shipping address selected during checkout
+        (ICD AUTH-INT-01).
+      x-interface-id: AUTH-INT-01
+      x-traces-to: [FR-4.2, FR-4.4]
+      security:
+        - serviceBearerAuth: []
+      responses:
+        '200':
+          description: Address retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalAddress'
+        '401':
+          description: UNAUTHORIZED (invalid, expired, or non-Auth-Service-issued service JWT)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: FORBIDDEN (address not owned by the forwarded sub claim)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: RESOURCE_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Client-facing access token issued by POST /auth/login or /auth/refresh (RS256, 15-minute lifetime).
+    serviceBearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Service-to-service bearer JWT used on internal endpoints only (ICD §4.3, §4.5).
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              example: VALIDATION_ERROR
+            message:
+              type: string
+            details:
+              type: object
+
+    User:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        displayName:
+          type: string
+        emailVerified:
+          type: boolean
+        contactPhone:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+
+    RegisterRequest:
+      type: object
+      required: [email, password, displayName]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+          minLength: 8
+          description: Must satisfy the password complexity policy (ICD Table 5-3).
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 100
+
+    LoginResponse:
+      type: object
+      properties:
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+        tokenType:
+          type: string
+          example: Bearer
+        expiresIn:
+          type: integer
+          example: 900
+        user:
+          $ref: '#/components/schemas/User'
+
+    Address:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        line1:
+          type: string
+        line2:
+          type: string
+          nullable: true
+        city:
+          type: string
+        region:
+          type: string
+        postalCode:
+          type: string
+        country:
+          type: string
+          description: ISO 3166-1 alpha-2
+        isDefault:
+          type: boolean
+
+    AddressInput:
+      type: object
+      required: [line1, city, region, postalCode, country]
+      properties:
+        line1:
+          type: string
+        line2:
+          type: string
+          nullable: true
+        city:
+          type: string
+        region:
+          type: string
+        postalCode:
+          type: string
+        country:
+          type: string
+        isDefault:
+          type: boolean
+          default: false
+
+    AddressInputPartial:
+      type: object
+      properties:
+        line1:
+          type: string
+        line2:
+          type: string
+          nullable: true
+        city:
+          type: string
+        region:
+          type: string
+        postalCode:
+          type: string
+        country:
+          type: string
+        isDefault:
+          type: boolean
+
+    InternalAddress:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        line1:
+          type: string
+        line2:
+          type: string
+          nullable: true
+        city:
+          type: string
+        region:
+          type: string
+        postalCode:
+          type: string
+        country:
+          type: string

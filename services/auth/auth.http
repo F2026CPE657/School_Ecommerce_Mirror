@@ -1,0 +1,213 @@
+# Manual tests for the Auth Service. Needs the REST Client extension
+# (humao.rest-client): click "Send Request" above any request.
+#
+# Setup (in the dev container):
+#   npm run db:reset                         # once, creates the auth schema
+#   LOCKOUT_SECONDS=30 npm run dev:auth      # listens on :3001
+#
+# Send the requests roughly top to bottom. Later requests reuse earlier
+# responses by name (e.g. {{login.response.body.$.accessToken}}), so send
+# "login" before anything that needs a token. Emailed tokens (verification,
+# password reset) are printed in the dev:auth terminal as
+#   auth: notification: {..."token":"..."}
+# Paste them into @verifyToken / @resetToken below.
+#
+# Without JWT_PRIVATE_KEY/JWT_PUBLIC_KEY set, the service makes new keys each
+# time it restarts (including on save), so re-send "login" after a restart.
+
+@baseUrl = http://localhost:3001
+@email = alice@example.com
+@password = Str0ng!Pw
+@newPassword = N3w!Passw0rd
+
+@verifyToken = PASTE_VERIFICATION_TOKEN_FROM_LOG
+@resetToken = PASTE_RESET_TOKEN_FROM_LOG
+
+@accessToken = {{login.response.body.$.accessToken}}
+@refreshToken = {{login.response.body.$.refreshToken}}
+@addressId = {{addAddress.response.body.$.id}}
+
+
+### Liveness
+GET {{baseUrl}}/health
+
+### Readiness (can it reach the database?)
+GET {{baseUrl}}/ready
+
+
+# ============================================================================
+# Registration and verification
+# ============================================================================
+
+### Register -> 201. Then copy the verification token from the dev:auth log.
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}",
+  "displayName": "Alice"
+}
+
+### Register the same email again -> 409 EMAIL_ALREADY_EXISTS
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "email": "ALICE@example.com",
+  "password": "{{password}}",
+  "displayName": "Alice"
+}
+
+### Register with a weak password -> 400 VALIDATION_ERROR (lists every rule broken)
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "email": "weak@example.com",
+  "password": "weak",
+  "displayName": "Weak"
+}
+
+### Verify email -> 200 (send twice: 410 TOKEN_EXPIRED)
+POST {{baseUrl}}/auth/verify
+Content-Type: application/json
+
+{
+  "token": "{{verifyToken}}"
+}
+
+
+# ============================================================================
+# Login, refresh, logout
+# ============================================================================
+
+### Login -> 200 with accessToken + refreshToken
+# @name login
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+### Wrong password -> 401 INVALID_CREDENTIALS. Three in a row -> 423 ACCOUNT_LOCKED.
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "wrong"
+}
+
+### Refresh -> 200 with a new accessToken
+POST {{baseUrl}}/auth/refresh
+Content-Type: application/json
+
+{
+  "refreshToken": "{{refreshToken}}"
+}
+
+### Logout -> 204 (send twice: 400 TOKEN_INVALID). Afterwards refresh -> 401.
+POST {{baseUrl}}/auth/logout
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "refreshToken": "{{refreshToken}}"
+}
+
+
+# ============================================================================
+# Profile
+# ============================================================================
+
+### Get profile -> 200
+GET {{baseUrl}}/auth/profile
+Authorization: Bearer {{accessToken}}
+
+### Get profile with no token -> 401 UNAUTHORIZED
+GET {{baseUrl}}/auth/profile
+
+### Update profile -> 200 (omit a field to leave it unchanged; null clears contactPhone)
+PUT {{baseUrl}}/auth/profile
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "displayName": "Alice A.",
+  "contactPhone": "+1 (256) 555-0100"
+}
+
+
+# ============================================================================
+# Saved addresses
+# ============================================================================
+
+### Add address -> 201
+# @name addAddress
+POST {{baseUrl}}/auth/addresses
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "line1": "1 Main St",
+  "line2": null,
+  "city": "Huntsville",
+  "region": "AL",
+  "postalCode": "35801",
+  "country": "US",
+  "isDefault": true
+}
+
+### List addresses -> 200 (default first)
+GET {{baseUrl}}/auth/addresses
+Authorization: Bearer {{accessToken}}
+
+### Update the address from "Add address" -> 200 (partial update)
+PUT {{baseUrl}}/auth/addresses/{{addressId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "line2": "Suite 9"
+}
+
+### Internal lookup, as Checkout would call it -> 200 (no isDefault field)
+GET {{baseUrl}}/internal/addresses/{{addressId}}
+Authorization: Bearer {{accessToken}}
+
+### Delete the address -> 204 (send twice: 404 RESOURCE_NOT_FOUND)
+DELETE {{baseUrl}}/auth/addresses/{{addressId}}
+Authorization: Bearer {{accessToken}}
+
+
+# ============================================================================
+# Password reset
+# ============================================================================
+
+### Request reset -> 202. Copy the reset token from the dev:auth log.
+POST {{baseUrl}}/auth/password-reset/request
+Content-Type: application/json
+
+{
+  "email": "{{email}}"
+}
+
+### Request reset for an unknown email -> 202, same body (no account enumeration)
+POST {{baseUrl}}/auth/password-reset/request
+Content-Type: application/json
+
+{
+  "email": "nobody@example.com"
+}
+
+### Confirm reset -> 200. Revokes every refresh token; log in with @newPassword after.
+POST {{baseUrl}}/auth/password-reset/confirm
+Content-Type: application/json
+
+{
+  "token": "{{resetToken}}",
+  "newPassword": "{{newPassword}}"
+}
