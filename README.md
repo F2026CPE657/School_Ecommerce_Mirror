@@ -1,34 +1,6 @@
 # E-commerce Website
 [STUB 'ABOUT' SECTION]
 
-# Repository Layout
-This is an npm workspaces monorepo. Run `npm install` once at the root; it links every workspace into `node_modules/@ecommerce/`.
-
-- `services/gateway/` -- the API gateway (`@ecommerce/gateway`), the public entry point.
-- `services/auth/`, `services/product-search/`, `services/cart/`, `services/checkout/` -- one service per capability thread. Stubs for now (health endpoints only); each folder's README has its commands.
-- `packages/shared/` -- code every service uses (`@ecommerce/shared`): the postgres pool, the `Db` interface, the health endpoints, the 404/error handlers, and server startup. Test stubs live in `@ecommerce/shared/testing`.
-
-| Service | Dev container port | Container port |
-|---|---|---|
-| gateway | 3000 | 3000 |
-| auth | 3001 | 3000 |
-| product-search | 3002 | 3000 |
-| cart | 3003 | 3000 |
-| checkout | 3004 | 3000 |
-
-Every service exposes `GET /health` (liveness: the process is up) and `GET /ready` (readiness: it can reach the database; `503` if not).
-
-The gateway also exposes `GET /health/services`: it checks every other service's `/health` and `/ready` in parallel (2s timeout each) and returns `200` with `"status": "ok"` if all are live and ready, or `503` with `"status": "degraded"` if any aren't. Either way the JSON body lists each service's `live`, `ready`, `latencyMs`, and (when unhealthy) `error`. It is deliberately separate from the gateway's own `/health`, so an outage elsewhere never makes the gateway itself look dead.
-
-Root scripts cover the whole repo: `npm test` runs every workspace's tests, `npm run typecheck` checks them all, and `npm run dev` / `start` / `build` / `serve` run the gateway. To target one workspace, add `-w`, e.g. `npm test -w @ecommerce/shared`. A service reads its `.env` from its own folder (e.g. `services/gateway/.env`).
-
-# Docker Images
-One `Dockerfile` at the repo root builds every service; pick one with `SERVICE` (a folder name under `services/`):
-
-`docker build --build-arg SERVICE=auth -t ecommerce/auth .`
-
-Images run the TypeScript source directly on Node 24 (no build step), as the unprivileged `node` user, listening on port 3000. They include a Docker `HEALTHCHECK` against `/health`. Configure the database with the standard `PG*` variables (e.g. `-e PGHOST=postgres`).
-
 # Get Started
 
 ## Initialization
@@ -75,6 +47,34 @@ These run from inside the dev container and require a one-time "Dev Containers: 
 - `npm run db:up` -- starts the postgres container (no-op if it's already up) and waits until it's accepting connections.
 - `npm run db:down` -- stops the postgres container. The data volume is left intact.
 - `npm run db:reset` -- resets `devdb` back to a clean, freshly-initialized state: brings postgres up if it's down, drops and recreates the `devdb` database, then re-runs `initdb.sql` against it (`integrationdb` is not affected). This resets the database itself rather than wiping the underlying volume (equivalent end result, much faster). A true volume wipe is still possible manually if ever needed -- see the comment at the top of `.devcontainer/scripts/db-reset.sh`.
+
+# Repository Layout
+This is an npm workspaces monorepo. Run `npm install` once at the root; it links every workspace into `node_modules/@ecommerce/`.
+
+- `services/gateway/` -- the API gateway (`@ecommerce/gateway`), the public entry point.
+- `services/auth/`, `services/product-search/`, `services/cart/`, `services/checkout/` -- one service per capability thread. Stubs for now (health endpoints only); each folder's README has its commands.
+- `packages/shared/` -- code every service uses (`@ecommerce/shared`): the postgres pool, the `Db` interface, the health endpoints, the 404/error handlers, and server startup. Test stubs live in `@ecommerce/shared/testing`.
+
+| Service | Dev container port | Container port |
+|---|---|---|
+| gateway | 3000 | 3000 |
+| auth | 3001 | 3000 |
+| product-search | 3002 | 3000 |
+| cart | 3003 | 3000 |
+| checkout | 3004 | 3000 |
+
+Every service exposes `GET /health` (liveness: the process is up) and `GET /ready` (readiness: it can reach the database; `503` if not).
+
+The gateway also exposes `GET /health/services`: it checks every other service's `/health` and `/ready` in parallel (2s timeout each) and returns `200` with `"status": "ok"` if all are live and ready, or `503` with `"status": "degraded"` if any aren't. Either way the JSON body lists each service's `live`, `ready`, `latencyMs`, and (when unhealthy) `error`. It is deliberately separate from the gateway's own `/health`, so an outage elsewhere never makes the gateway itself look dead.
+
+Root scripts cover the whole repo: `npm test` runs every workspace's tests, `npm run typecheck` checks them all, and `npm run dev` / `start` / `build` / `serve` run the gateway. To target one workspace, add `-w`, e.g. `npm test -w @ecommerce/shared`. A service reads its `.env` from its own folder (e.g. `services/gateway/.env`).
+
+# Docker Images
+One `Dockerfile` at the repo root builds every service; pick one with `SERVICE` (a folder name under `services/`):
+
+`docker build --build-arg SERVICE=auth -t ecommerce/auth .`
+
+Images run the TypeScript source directly on Node 24 (no build step), as the unprivileged `node` user, listening on port 3000. They include a Docker `HEALTHCHECK` against `/health`. Configure the database with the standard `PG*` variables (e.g. `-e PGHOST=postgres`).
 
 # Integration: the Local Dev Deployment
 Unit tests and single-service work happen in the dev container (`npm test`, `npm run dev -w @ecommerce/<name>`). To test services together, run every service in its own container, built from the same `Dockerfile` that CI and Kubernetes use:
