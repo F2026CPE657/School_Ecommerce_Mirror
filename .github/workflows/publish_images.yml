@@ -6,7 +6,7 @@ on:
       service:
         description: Which image to build
         type: choice
-        options: [all, gateway, auth, cart, checkout, product-search]   # keep in sync with the list in the matrix below
+        options: [all, gateway, auth, cart, checkout, product-search, database]   # keep in sync with the list in the matrix below
         default: all
  
 permissions:
@@ -20,7 +20,7 @@ jobs:
       fail-fast: false   # one service failing shouldn't cancel the others
       matrix:
         # "all" builds every service in this list; otherwise just the chosen one
-        service: ${{ inputs.service == 'all' && fromJSON('["gateway", "auth", "cart", "checkout", "product-search"]') || fromJSON(format('["{0}"]', inputs.service)) }}
+        service: ${{ inputs.service == 'all' && fromJSON('["gateway", "auth", "cart", "checkout", "product-search", "database"]') || fromJSON(format('["{0}"]', inputs.service)) }}
     steps:
       - uses: actions/checkout@v6
  
@@ -39,11 +39,13 @@ jobs:
  
       # One root Dockerfile builds every service; it needs the repo root as
       # context (packages/shared, root lockfile) and picks the service by build arg.
+      # The database is the exception: Postgres + initdb.sql, built from
+      # .devcontainer/ with no SERVICE arg (same as k8s/up.sh).
       - uses: docker/build-push-action@v7
         with:
-          context: .
-          build-args: |
-            SERVICE=${{ matrix.service }}
+          context: ${{ matrix.service == 'database' && './.devcontainer' || '.' }}
+          file: ${{ matrix.service == 'database' && './.devcontainer/postgres.Dockerfile' || './Dockerfile' }}
+          build-args: ${{ matrix.service != 'database' && format('SERVICE={0}', matrix.service) || '' }}
           push: true
           provenance: false   # avoids extra untagged attestation entries in storage
           tags: |
