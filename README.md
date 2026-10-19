@@ -106,6 +106,9 @@ See [k8s/README.md](k8s/README.md) for prerequisites, a walkthrough of each mani
 
 # Full Deployment Kubernetes
 
+## Building Containers on GHCR
+Once code has been merged to the main branch, using the GitHub actions. Initiate the 'Publish images' action to build and push the containers.
+
 ## Pulling the containers
 Run `k8s/up-ghcr.sh` from root of repo. Have your GitHub username and (classic) personal access token ready. All other commands are the same as the local cluster handling.
 
