@@ -106,14 +106,24 @@ See [k8s/README.md](k8s/README.md) for prerequisites, a walkthrough of each mani
 
 # Full Deployment Kubernetes
 
+## Pulling the containers
+Run `k8s/up-ghcr.sh` from root of repo. Have your GitHub username and (classic) personal access token ready. All other commands are the same as the local cluster handling.
 
+## Making your own token to pull down the deployed containers
+### In GitHub
+- Click on profile image
+- Go to settings
+- Go to credentials
+- Go to 'Tokens (Classic)'
+- Give the token 'Packages Read permissions'
+- Create token, copy off immediately
 
 ## Replacing the Mirror Token
 ### In GitHub
-Click on profile image
-Go to settings
-Go to credentials
-Got to 'Fine-grain Personal Access Tokens'
+- Click on profile image
+- Go to settings
+- Go to credentials
+- Go to 'Fine-grain Personal Access Tokens'
 
 ### In the Token Creation Form
 1) Update Name
@@ -125,9 +135,9 @@ Got to 'Fine-grain Personal Access Tokens'
 7) Create token, copy off immediately
 
 ### In GitLab (ECE)
-Go to the Repo
-Go to the Settings > Repository > Mirroring repositories
-Delete the old one and make a new Mirror.
-Use your own user with the Access Token.
-Select "Only protected branches"
-You can refresh to immediately sync, there's button on the settings page
+- Go to the Repo
+- Go to the Settings > Repository > Mirroring repositories
+- Delete the old one and make a new Mirror.
+- Use your own user with the Access Token.
+- Select "Only protected branches"
+- You can refresh to immediately sync, there's button on the settings page
