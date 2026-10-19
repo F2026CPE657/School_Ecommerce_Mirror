@@ -11,7 +11,7 @@ nodes:
   # One node is plenty for local testing, and keeps memory use low.
   - role: control-plane
     # Publishes a port of the node container on the laptop, like
-    # `docker run -p`. The gateway's Service (gateway.yaml) is a NodePort on
+    # `docker run -p`. The gateway's Service (base/gateway.yaml) is a NodePort on
     # 30080, so this makes the gateway http://localhost:8081.
     #
     # 8081 so it doesn't clash with the gateway from `npm run integrate`

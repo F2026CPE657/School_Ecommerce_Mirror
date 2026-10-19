@@ -22,6 +22,7 @@ From the repo root:
 |---|---|
 | `bash k8s/up.sh` | Creates the cluster if needed, builds and loads all six images, deploys them, resets the database, waits until everything is ready, and prints the status. Re-run it after code changes. |
 | `bash k8s/up.sh --keep-db` | The same, but keeps the database's current data. |
+| `bash k8s/up-ghcr.sh` | The same, but pulls the published images from GHCR instead of building. See [Running the Published Images](#running-the-published-images). |
 | `bash k8s/status.sh` | Shows the pods, and every service's health as seen by the gateway. |
 | `bash k8s/reset-db.sh` | Empties the database and re-runs `.devcontainer/initdb.sql`, without redeploying. |
 | `bash k8s/down.sh` | Deletes the cluster and everything in it, including the database's data. |
@@ -39,12 +40,13 @@ GATEWAY_URL=http://host.docker.internal:8081 npm run test:integration
 | File | Kubernetes concept |
 |---|---|
 | `kind-config.yaml` | The cluster itself: one node, with port 8081 on the laptop mapped to the gateway. kind only reads it when creating the cluster. |
-| `kustomization.yaml` | The list of everything to deploy. `kubectl apply -k k8s` applies it all into the `ecommerce` namespace. [Kustomize](https://kustomize.io/) is built into kubectl. |
-| `namespace.yaml` | The `ecommerce` namespace: keeps our resources apart from kind's own. |
-| `database.yaml` | **ConfigMap** + **Secret** (connection settings as `PG*` env vars), a headless **Service** (`postgres`), and a **StatefulSet** with a **PersistentVolumeClaim** for the data. |
-| `gateway.yaml` | A **Deployment** (keeps the pod running) and a **NodePort Service** (reachable from outside the cluster). Its comments explain probes, resources, and the security settings. |
-| `auth.yaml`, `product-search.yaml`, `cart.yaml`, `checkout.yaml` | The same pattern with a plain (**ClusterIP**) Service: reachable only inside the cluster, at `http://<name>:3000`. |
-| `up.sh`, `down.sh`, `status.sh`, `reset-db.sh`, `lib.sh` | The scripts above; `lib.sh` holds their shared settings. |
+| `base/kustomization.yaml` | The list of everything to deploy. `kubectl apply -k k8s/base` applies it all into the `ecommerce` namespace. [Kustomize](https://kustomize.io/) is built into kubectl. |
+| `base/namespace.yaml` | The `ecommerce` namespace: keeps our resources apart from kind's own. |
+| `base/database.yaml` | **ConfigMap** + **Secret** (connection settings as `PG*` env vars), a headless **Service** (`postgres`), and a **StatefulSet** with a **PersistentVolumeClaim** for the data. |
+| `base/gateway.yaml` | A **Deployment** (keeps the pod running) and a **NodePort Service** (reachable from outside the cluster). Its comments explain probes, resources, and the security settings. |
+| `base/auth.yaml`, `base/product-search.yaml`, `base/cart.yaml`, `base/checkout.yaml` | The same pattern with a plain (**ClusterIP**) Service: reachable only inside the cluster, at `http://<name>:3000`. |
+| `overlays/ghcr/kustomization.yaml` | A Kustomize **overlay**: the same manifests from `base/`, but with the images pulled from GHCR. See [Running the Published Images](#running-the-published-images). |
+| `up.sh`, `up-ghcr.sh`, `down.sh`, `status.sh`, `reset-db.sh`, `lib.sh` | The scripts above; `lib.sh` holds their shared settings. |
 
 How a request gets through:
 
@@ -58,6 +60,33 @@ laptop :8081 ──> kind node :30080 ──> Service "gateway" ──> gateway 
 **Images:** the cluster can't see your Docker images directly. `up.sh` builds them (tagged `ecommerce/<name>:kind`), then copies them into the node with `kind load docker-image`. The manifests use `imagePullPolicy: Never`, so a missing image shows up as `ErrImageNeverPull` instead of a confusing failed download from Docker Hub. Because the tag never changes, `up.sh` runs `kubectl rollout restart` to make the pods use the new images.
 
 **Probes:** Kubernetes ignores the Dockerfile's `HEALTHCHECK`. Each service has a **readiness probe** on `/ready` (can it reach the database? If not, its Service stops sending it traffic) and a **liveness probe** on `/health` (is the process alive? If not, restart it).
+
+## Running the Published Images
+
+`up.sh` builds the images from your local code. To run the images that the **Publish images** GitHub workflow pushed to GHCR (`ghcr.io/f2026cpe657/ecommerce-*`) instead:
+
+```sh
+bash k8s/up-ghcr.sh             # or --keep-db, as with up.sh
+```
+
+It deploys `overlays/ghcr`, which is `base/` with each image pointed at GHCR and `imagePullPolicy: Always`. Re-run it to pick up newly published images: it restarts the pods, and each one re-checks the registry, downloading only what changed. `status.sh`, `reset-db.sh`, and `down.sh` work the same either way. Running `up.sh` afterwards switches back to locally built images.
+
+**Pinning a version:** every image pulls `latest` by default. To run a specific build, change that image's `newTag` in `overlays/ghcr/kustomization.yaml` to the build's 8-character short SHA, which the workflow pushes alongside `latest`.
+
+### The pull secret (one time per cluster)
+
+The packages are private, so the cluster has to log in to pull them. It uses a Kubernetes **Secret** named `ghcr-pull`, which every pod in the overlay references (`imagePullSecrets`). It holds your token, so it's never committed: `up-ghcr.sh` creates it the first time it runs on a cluster.
+
+1. **Create a token.** On GitHub, go to *Settings → Developer settings → Personal access tokens → Tokens (classic)* and generate one with only the **`read:packages`** scope. GHCR only accepts classic tokens. If the F2026CPE657 organization uses SSO, also click *Configure SSO* next to the token and authorize it for the organization.
+2. **Make sure you can see the packages.** Each package (on the organization's *Packages* tab) needs to give you, or a team you're in, at least read access. Packages pushed by the workflow inherit access from the repository, so anyone with read access to the repo is normally covered.
+3. **Run `bash k8s/up-ghcr.sh`.** It asks for your GitHub username and the token, or reads them from the `GHCR_USER` and `GHCR_TOKEN` environment variables.
+
+`down.sh` deletes the cluster and the secret with it, so the next `up-ghcr.sh` asks again. To replace the token without recreating the cluster:
+
+```sh
+kubectl delete secret ghcr-pull -n ecommerce
+bash k8s/up-ghcr.sh --keep-db
+```
 
 ## Poking Around
 
@@ -79,6 +108,7 @@ A good experiment: `kubectl delete pod -n ecommerce -l app=cart`, then watch `ku
 - **`x509: certificate signed by unknown authority`** from kubectl: antivirus HTTPS scanning (seen with Norton's Web Shield) is intercepting kubectl's connection to the cluster, even on `127.0.0.1`. Exclude `kubectl.exe` (or `127.0.0.1`) from encrypted-connection scanning in the antivirus settings. Don't use `--insecure-skip-tls-verify` to work around it.
 - **`'kind' not found on PATH`** right after installing: open a new terminal.
 - **Pods stuck in `ErrImageNeverPull`**: the images weren't loaded. Re-run `bash k8s/up.sh`.
+- **Pods stuck in `ImagePullBackOff` or `ErrImagePull`** (with `up-ghcr.sh`): `kubectl describe pod -n ecommerce <pod>` shows why. `401`, `403`, or `denied` means the `ghcr-pull` secret's token is wrong, expired, missing `read:packages`, or not SSO-authorized; replace it as described in [The pull secret](#the-pull-secret-one-time-per-cluster). `not found` means that tag doesn't exist; check `newTag` in `overlays/ghcr/kustomization.yaml`.
 - **A pod in `CrashLoopBackOff` or not ready**: `kubectl logs -n ecommerce <pod> --previous` shows why the last attempt died, and `kubectl describe pod ...` shows events (e.g. `OOMKilled`, failing probes).
 - **Port 8081 is already in use**: change `hostPort` in `kind-config.yaml` (and `GATEWAY_URL` in `lib.sh`), then `bash k8s/down.sh && bash k8s/up.sh`.
 - **Changed `kind-config.yaml` and nothing happened**: it's only read when the cluster is created. Recreate it as above.
