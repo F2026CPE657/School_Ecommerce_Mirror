@@ -97,6 +97,18 @@ curl -si "${G[@]}" -H "Idempotency-Key: $(node -e 'console.log(crypto.randomUUID
 
 Use `tok_decline_insufficient_funds` or `tok_timeout` as the payment token to see a declined or timed-out payment roll back.
 
+## For registered USER42:
+curl -s "${USER42[@]}" localhost:3004/checkout/address -d '{"address":{"line1":"12 Orchard Lane","city":"Springfield","region":"IL","postalCode":"62704","country":"US"},"contactEmail":"guest@example.com"}' | jq
+curl -s "${USER42[@]}" localhost:3004/checkout/payment-method -d '{"method":"CARD","paymentToken":"tok_visa"}' | jq
+SV=$(curl -s "${USER42[@]}" localhost:3004/checkout/summary | jq -r .summaryVersion)
+curl -si "${G[@]}" -H "Idempotency-Key: $(node -e 'console.log(crypto.randomUUID())')" localhost:3004/checkout/confirm -d "{\"summaryVersion\":\"$SV\"}"
+
+## Fetching order
+curl -s "${USER42[@]}" localhost:3004/orders | jq                  # order history
+curl -s "${USER42[@]}" localhost:3004/orders/$ORDER | jq           # full detail, with statusHistory
+curl -s "${USER42[@]}" localhost:3004/orders/$ORDER/status | jq    # just the current status
+
+
 ## Tests
 `npm test -w @ecommerce/checkout`. The database tests run the real SQL from `initdb.sql` against [PGlite](https://pglite.dev) (PostgreSQL compiled to WebAssembly, in-process), so they need no Postgres server. Test names cite the STP test case they cover (e.g. `TC-CHK-012`).
 
