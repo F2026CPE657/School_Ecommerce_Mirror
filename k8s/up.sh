@@ -46,7 +46,7 @@ echo "==> Loading images into the cluster..."
 kind load docker-image --name "$CLUSTER_NAME" "${images[@]}"
 
 echo "==> Applying manifests..."
-k apply -k "$K8S_DIR"
+k apply -k "$K8S_DIR/base"
 
 # The image tags never change, so `apply` alone doesn't notice new image
 # contents. Restarting makes the pods start again from the freshly loaded
