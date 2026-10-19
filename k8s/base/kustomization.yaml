@@ -1,8 +1,8 @@
-# Everything that makes up the deployment. `kubectl apply -k k8s` reads this
+# Everything that makes up the deployment. `kubectl apply -k k8s/base` reads this
 # file, puts every resource below into the "ecommerce" namespace, and applies
 # them all in one go (up.sh does this for you).
 #
-# See what it would apply, without applying it: kubectl kustomize k8s
+# See what it would apply, without applying it: kubectl kustomize k8s/base
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
