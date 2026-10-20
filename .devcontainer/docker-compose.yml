@@ -9,6 +9,9 @@ x-integration-env: &integration-env
   # Its own database on the shared postgres server, recreated by every
   # `npm run integrate`, so integration runs never touch devdb.
   PGDATABASE: integrationdb
+  # Dev-only. Signs and verifies service-to-service tokens (/internal/*), so
+  # every service needs the same value.
+  SERVICE_JWT_SECRET: dev-service-jwt-secret
 
 x-integration-service: &integration-service
   profiles: ["integration"]
@@ -107,6 +110,11 @@ services:
       context: ..
       args:
         SERVICE: cart
+    environment:
+      <<: *integration-env
+      PRODUCT_SEARCH_URL: http://product-search:3000
+      # Dev-only; the Auth Service must sign access tokens with it.
+      JWT_SECRET: dev-jwt-secret
   checkout:
     <<: *integration-service
     build:
