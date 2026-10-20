@@ -1,0 +1,61 @@
+# The same deployment as k8s/, but the cluster pulls the images that the
+# "Publish images" GitHub workflow pushed to GHCR, instead of using the ones
+# up.sh builds and loads locally. See k8s/README.md ("Running the Published
+# Images") for the one-time pull secret and the commands.
+#
+# See what it would apply, without applying it: kubectl kustomize k8s/overlays/ghcr
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+
+# Points each image at GHCR. Every image pulls "latest" by default; to pin
+# one to a specific build, change its newTag to that build's short SHA (the
+# 8-character tag the workflow also pushes, shown on the package's page).
+images:
+  - name: ecommerce/gateway
+    newName: ghcr.io/f2026cpe657/ecommerce-gateway
+    newTag: latest
+  - name: ecommerce/auth
+    newName: ghcr.io/f2026cpe657/ecommerce-auth
+    newTag: latest
+  - name: ecommerce/product-search
+    newName: ghcr.io/f2026cpe657/ecommerce-product-search
+    newTag: latest
+  - name: ecommerce/cart
+    newName: ghcr.io/f2026cpe657/ecommerce-cart
+    newTag: latest
+  - name: ecommerce/checkout
+    newName: ghcr.io/f2026cpe657/ecommerce-checkout
+    newTag: latest
+  - name: ecommerce/database
+    newName: ghcr.io/f2026cpe657/ecommerce-database
+    newTag: latest
+
+# The base says imagePullPolicy: Never (images come from `kind load`). Here
+# they come from GHCR: Always re-checks the registry whenever a pod starts,
+# so a restart picks up a newer "latest" (an unchanged image isn't
+# re-downloaded). The packages are private, so every pod also needs the
+# ghcr-pull secret, which is created by hand and never committed.
+patches:
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Always
+      - op: add
+        path: /spec/template/spec/imagePullSecrets
+        value:
+          - name: ghcr-pull
+  - target:
+      kind: StatefulSet
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Always
+      - op: add
+        path: /spec/template/spec/imagePullSecrets
+        value:
+          - name: ghcr-pull

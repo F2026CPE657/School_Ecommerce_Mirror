@@ -23,6 +23,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:integration": "vitest run --root integration",
+    "keys:generate": "node .devcontainer/scripts/generate-jwt-keys.mjs",
     "db:up": "bash .devcontainer/scripts/db-up.sh",
     "db:down": "bash .devcontainer/scripts/db-down.sh",
     "db:reset": "bash .devcontainer/scripts/db-reset.sh",
@@ -32,7 +33,7 @@
     "integrate:logs": "bash .devcontainer/scripts/integrate-logs.sh"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.5.9",
+    "@electric-sql/pglite": "^0.5.8",
     "@types/bcryptjs": "^2.4.6",
     "@types/cors": "^2.8.19",
     "@types/dotenv": "^6.1.1",
