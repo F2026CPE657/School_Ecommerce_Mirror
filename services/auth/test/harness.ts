@@ -2,6 +2,7 @@ import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 import { PGlite } from '@electric-sql/pglite';
+import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 import type { Express } from 'express';
 import request from 'supertest';
 import { afterAll, beforeAll } from 'vitest';
@@ -110,7 +111,8 @@ export function useAuthHarness(): Harness {
   const sent: NotificationPayload[] = [];
 
   beforeAll(async () => {
-    db = new PGlite();
+    // initdb.sql enables pg_trgm (product search), which PGlite only has if loaded.
+    db = new PGlite({ extensions: { pg_trgm } });
     await db.exec(await readFile(INITDB_SQL, 'utf8'));
     app = createApp(db, { config: testConfig, notifier: { send: (payload) => void sent.push(payload) } });
     // Loading the WebAssembly engine takes a couple of seconds.
