@@ -1,7 +1,7 @@
 {
   "name": "@ecommerce/shared",
   "version": "1.0.0",
-  "description": "Code shared by every service: database pool, health endpoints, error handlers, server startup",
+  "description": "Code shared by every service: database pool, health endpoints, error handlers, service tokens, server startup",
   "private": true,
   "type": "module",
   "exports": {
@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "express": "^5.2.1",
+    "jsonwebtoken": "^9.0.3",
     "pg": "^8.23.0"
   }
 }
