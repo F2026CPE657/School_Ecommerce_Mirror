@@ -32,3 +32,23 @@ unit-tests:
       junit: junit-report.xml
     expire_in: 7 days
   tags: [docker]
+
+coverage:
+  extends: .node_base
+  stage: test
+  script:
+    # Fails the job if coverage is below the thresholds in vitest.config.ts
+    - npm run test:coverage
+  # Parses the "All files" statement % so GitLab shows it on the MR
+  coverage: '/All files\s*\|\s*([\d.]+)/'
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  artifacts:
+    when: always
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage/cobertura-coverage.xml
+    expire_in: 7 days
+  tags: [docker]
