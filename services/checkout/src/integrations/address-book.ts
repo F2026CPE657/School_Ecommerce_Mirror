@@ -3,7 +3,7 @@ import { ApiError } from '@ecommerce/shared';
 import { forbidden, serviceUnavailable, unauthorized } from '../errors.ts';
 import type { Address } from '../validation.ts';
 
-/** The Auth Service's saved-address lookup (ICD §5.5, AUTH-INT-01). */
+/** The Auth Service's saved-address retrieval, AUTH-INT-01 (ICD v1.2 §5.4; FR-4.4). */
 export interface AddressBook {
   /**
    * The saved address `addressId`, if it belongs to the user whose access
@@ -18,9 +18,16 @@ export interface AddressBook {
 export const ADDRESS_BOOK_TIMEOUT_MS = 2_000;
 
 /**
- * AUTH-INT-01 over HTTP: `GET {authUrl}/internal/addresses/{addressId}`,
- * forwarding the customer's own access token so the Auth Service checks that
- * they own the address (IDOR control, Auth Service ICD §3.2).
+ * AUTH-INT-01 over HTTP, forwarding the customer's own access token so the
+ * Auth Service checks that they own the address (§9.3, §9.5).
+ * ICD v1.2 gaps, matching what the Auth Service implements today:
+ *  - Path: v1.2 is GET /internal/auth/addresses/{addressId} with an
+ *    X-Internal-Key header; this calls GET /internal/addresses/{addressId}
+ *    without one.
+ *  - Errors: v1.2 surfaces a uniform 403 FORBIDDEN whether the address is
+ *    missing or someone else's, and maps an unreachable Auth Service to 502
+ *    DEPENDENCY_UNAVAILABLE. This passes 404 RESOURCE_NOT_FOUND through and
+ *    answers 503.
  */
 export function httpAddressBook(authUrl: string, fetchFn: typeof fetch = fetch): AddressBook {
   return {

@@ -50,7 +50,7 @@ async function seedOrder(
 const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000);
 
 describe('GET /orders (CHK-EXT-06)', () => {
-  it("lists only the caller's orders, newest first (TC-ACC-018, FR-1.15)", async () => {
+  it("lists only the caller's orders, newest first (FR-1.20; TC-ACC-032, TC-SEC-007)", async () => {
     const older = await seedOrder('list-user', { createdAt: daysAgo(2) });
     const newer = await seedOrder('list-user', { createdAt: daysAgo(1), status: 'SHIPPED' });
     await seedOrder('someone-else');
@@ -113,7 +113,7 @@ describe('GET /orders (CHK-EXT-06)', () => {
 });
 
 describe('GET /orders/{orderId} (CHK-EXT-07)', () => {
-  it('returns the full order with prices as paid and its status history (TC-ACC-019, FR-1.16)', async () => {
+  it('returns the full order with prices as paid and its status history (FR-1.21; TC-ACC-033)', async () => {
     const orderId = await seedOrder('detail-user');
     await db.query(`INSERT INTO order_status_history (order_id, status, changed_at) VALUES ($1, 'PROCESSING', now() + interval '1 hour')`, [
       orderId,
@@ -172,7 +172,7 @@ describe('GET /orders/{orderId} (CHK-EXT-07)', () => {
 });
 
 describe('GET /orders/{orderId}/status (CHK-EXT-08)', () => {
-  it("returns the order's current status (TC-CHK-010, TC-CHK-011, FR-4.11)", async () => {
+  it("returns the order's current status (FR-4.14, FR-4.15; TC-CHK-021, TC-CHK-023)", async () => {
     const orderId = await seedOrder('status-user', { status: 'SHIPPED' });
 
     const res = await get(buildApp(db).app, `/orders/${orderId}/status`, user('status-user'));

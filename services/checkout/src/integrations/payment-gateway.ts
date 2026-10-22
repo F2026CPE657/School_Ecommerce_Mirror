@@ -2,11 +2,24 @@ import { randomUUID } from 'node:crypto';
 
 import type { PaymentMethodCode } from '../config.ts';
 
-// The Payment Gateway (ICD §5.6). Checkout talks to it only through the
-// PaymentGateway interface below, so the stub used today can be replaced by
-// a real gateway adapter without touching the checkout routes.
+// The Payment Integration Adapter (ICD v1.2 §5.6; SDD §4.5.3; FR-4.5 to
+// FR-4.8). The Checkout/Order Service talks to the Payment Gateway only
+// through the PaymentGateway interface below. The gateway is a stub in this
+// release (SRS §2.5), so a real one can later be swapped in with
+// configuration and adapter changes only. Only the payment token, amount,
+// currency, an attempt or order identifier, and the gateway reference are
+// exchanged; raw card data never passes through the adapter (§9.2,
+// TC-SEC-004).
+//
+// §5.6.1 operations: describeToken, authorize, void (voidAuthorization).
+// ICD v1.2 gaps:
+//  - describeToken returns expiryMonth/expiryYear as well as brand and last4;
+//    v1.2's output is { valid, brand, last4 }.
+//  - authorize and void are keyed by the order ID, not by v1.2's checkout
+//    attempt key (§5.6.2). PAYMENT_GATEWAY_* credentials don't exist yet,
+//    since the stub needs none.
 
-/** Display attributes the gateway reports for a token; never card data. */
+/** What describeToken reports about a token: display attributes only, never card data (§9.2). */
 export interface PaymentMethodDetails {
   method: PaymentMethodCode;
   brand?: string;
@@ -26,7 +39,7 @@ export interface AuthorizationRequest {
 
 export type DeclineCategory = 'INSUFFICIENT_FUNDS' | 'CARD_EXPIRED' | 'DO_NOT_HONOR' | 'OTHER';
 
-/** The token is unknown, expired, or already used (422 PAYMENT_TOKEN_INVALID). */
+/** §5.6.3: the token is unknown, expired, or already used (422 PAYMENT_TOKEN_INVALID). */
 export class PaymentTokenInvalidError extends Error {
   constructor() {
     super('payment token invalid');
@@ -34,7 +47,7 @@ export class PaymentTokenInvalidError extends Error {
   }
 }
 
-/** The gateway declined the authorization (402 PAYMENT_DECLINED). */
+/** §5.6.3: the gateway declined; declineCategory goes in 402 PAYMENT_DECLINED's details. */
 export class PaymentDeclinedError extends Error {
   readonly category: DeclineCategory;
   constructor(category: DeclineCategory) {
@@ -44,7 +57,7 @@ export class PaymentDeclinedError extends Error {
   }
 }
 
-/** The gateway is unreachable or the circuit breaker is open (502). */
+/** §5.6.3: connection failure, gateway 5xx, or open circuit (502 PAYMENT_GATEWAY_UNAVAILABLE). */
 export class PaymentGatewayUnavailableError extends Error {
   constructor(message = 'payment gateway unavailable') {
     super(message);
@@ -52,7 +65,7 @@ export class PaymentGatewayUnavailableError extends Error {
   }
 }
 
-/** The gateway did not answer within PAYMENT_GATEWAY_TIMEOUT_MS (504). */
+/** §5.6.3: no response within PAYMENT_GATEWAY_TIMEOUT_MS (504 PAYMENT_GATEWAY_TIMEOUT). */
 export class PaymentGatewayTimeoutError extends Error {
   constructor() {
     super('payment gateway timed out');
@@ -62,24 +75,27 @@ export class PaymentGatewayTimeoutError extends Error {
 
 export interface PaymentGateway {
   /**
-   * Checks a client-side SDK token and returns what may be displayed about
-   * it (FR-4.5). Reserves no funds. Throws PaymentTokenInvalidError,
+   * §5.6.1 describeToken, called by CHK-EXT-03: checks a client-side SDK
+   * token and returns what may be displayed about it (FR-4.5, FR-4.6).
+   * Reserves no funds. Throws PaymentTokenInvalidError,
    * PaymentGatewayUnavailableError, or PaymentGatewayTimeoutError.
    */
   describeToken(paymentToken: string, method: PaymentMethodCode, signal: AbortSignal): Promise<PaymentMethodDetails>;
   /**
-   * Authorizes `amount` against the token (FR-4.6). Throws
+   * §5.6.1 authorize, called by CHK-EXT-05: reserves `amount` against the
+   * token (FR-4.7). Throws
    * PaymentDeclinedError, PaymentTokenInvalidError,
    * PaymentGatewayUnavailableError, or PaymentGatewayTimeoutError.
    */
   authorize(request: AuthorizationRequest, signal: AbortSignal): Promise<{ gatewayReference: string }>;
-  /** Releases any authorization made for `reference`, best effort. */
+  /** §5.6.1 void: releases any authorization made for `reference`; a failure is only logged (§5.6.3). */
   voidAuthorization(reference: string): Promise<void>;
 }
 
 /**
- * A stand-in for the real Payment Gateway, for development and tests. No
- * network calls and no money moves. The token's text picks the outcome,
+ * The release stub for the Payment Gateway (ICD §2, §5.6): it simulates
+ * tokenizing, authorizing, and voiding, with no network calls and no money
+ * moving. The token's text picks the outcome,
  * following test_data/25_test_inputs_payment_gateway_mock.csv:
  *
  * | Token contains              | describeToken    | authorize                        |
@@ -145,10 +161,13 @@ export interface ResilienceOptions {
 }
 
 /**
- * Wraps a gateway with a per-call timeout and a circuit breaker (OpenAPI
- * 502/504 responses). After `failureThreshold` consecutive outages, calls fail
- * fast with PaymentGatewayUnavailableError for `openForMs`, instead of making
- * every customer wait out the timeout.
+ * §5.6.2 timeout and circuit breaker: each call is bounded by
+ * PAYMENT_GATEWAY_TIMEOUT_MS (504 on expiry). After `failureThreshold`
+ * (default 5) consecutive failures or timeouts, calls fail immediately with
+ * 502 PAYMENT_GATEWAY_UNAVAILABLE for `openForMs` (default 30 seconds), after
+ * which one call is let through again (§8.1).
+ * ICD v1.2 gap: v1.2 counts the 5 failures within a 60-second window; this
+ * counts consecutive failures without a window.
  */
 export function withResilience(gateway: PaymentGateway, options: ResilienceOptions): PaymentGateway {
   const { timeoutMs, failureThreshold = 5, openForMs = 30_000, now = Date.now } = options;

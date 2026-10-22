@@ -13,11 +13,15 @@ export type CheckoutOptions = CheckoutDependencies;
 
 /**
  * Builds the Express app. The database and every external dependency (Payment
- * Gateway, address validation, Auth Service, email) are injected so tests can
- * supply stubs.
+ * Integration Adapter, address validation, Auth Service, Notification
+ * Component) are injected so tests can supply stubs.
  *
- * Rate limiting (429 RATE_LIMITED) and TLS are Routing Layer controls and are
- * not implemented here.
+ * ICD v1.2 §5.1: TLS 1.2+ is terminated by the API Gateway, and 429
+ * RATE_LIMITED is a Gateway control (Table 7-1), so neither is implemented
+ * here. The Gateway does not route /checkout/* or /orders/* yet (§5.1); in
+ * development the service is reached on its own port.
+ * ICD v1.2 gap: CHK-INT-01 (POST /internal/orders/{orderId}/status, §5.9),
+ * the internal order-status and cancellation route, is not implemented.
  */
 export function createApp(db: TransactionalDb, options: CheckoutOptions): Express {
   const app = express();

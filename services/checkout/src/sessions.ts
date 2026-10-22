@@ -5,9 +5,17 @@ import type { AddressValidationResult } from './integrations/address-validation.
 import type { PaymentMethodDetails } from './integrations/payment-gateway.ts';
 import type { Address } from './validation.ts';
 
-// Checkout sessions: the state of the multi-step wizard (ICD §4.2, FR-4.1).
-// address -> payment-method -> summary -> confirm. Each completed step pushes
-// the expiry out by CHECKOUT_SESSION_TTL_SECONDS.
+// Checkout sessions (ICD v1.2 §4.2, Table 6-1; FR-4.1): a short-lived record
+// of one checkout attempt against one active cart, holding the shipping
+// address, payment selection, and current step.
+//  - Ordering: address -> payment-method -> summary -> confirm.
+//  - Invalidation: re-submitting a step clears every later one.
+//  - Lifetime: a session expires CHECKOUT_SESSION_TTL_SECONDS (default 1,800)
+//    after its most recent successful step; after that, calls return 410.
+//  - Cardinality: at most one session per cart.
+// ICD v1.2 gap (§5.2): v1.2 names the token column payment_token_ref and
+// keeps card_brand/card_last4 as columns; here they are payment_token and a
+// payment_method JSON object.
 
 export type CheckoutStep = 'ADDRESS_COMPLETE' | 'PAYMENT_COMPLETE' | 'REVIEWED' | 'CONFIRMED' | 'EXPIRED';
 
@@ -36,9 +44,11 @@ const COLUMNS = `id, cart_id AS "cartId", user_id AS "userId", step,
 const expiresIn = (n: number) => `now() + $${n}::int * interval '1 second'`;
 
 /**
- * The cart's checkout session, or null if it has none. A session past its
- * expiry is marked EXPIRED and answers 410: the customer must start again at
- * the address step (ICD §4.2).
+ * The cart's checkout session, or null if it has none. §4.2 Lifetime: a
+ * session past its expiry is marked EXPIRED and answers 410
+ * CHECKOUT_SESSION_EXPIRED; a new CHK-EXT-01 call starts a fresh session.
+ * ICD v1.2 gap: §4.2 also discards the stored payment token on expiry; it is
+ * kept here until the next address step clears it.
  */
 export async function loadLiveSession(
   db: Db,
@@ -63,9 +73,9 @@ export async function loadLiveSession(
 }
 
 /**
- * Step 1 (FR-4.2): records the shipping address, creating the session or
- * restarting it. Re-submitting the address clears any payment selection and
- * summary, since those were made for the old address (ICD §4.2). An expired
+ * CHK-EXT-01 (FR-4.2): records the shipping address, creating the session on
+ * first use and updating it after that (§4.2 Cardinality). §4.2 Invalidation:
+ * a new address clears any payment selection and summary version. An expired
  * session is replaced by a new one with a new checkoutId.
  */
 export async function saveAddressStep(
@@ -109,7 +119,7 @@ export async function saveAddressStep(
   return rows[0] as CheckoutSession;
 }
 
-/** Step 2 (FR-4.5): records the payment method; clears any earlier summary. */
+/** CHK-EXT-03 (FR-4.5): step = PAYMENT_COMPLETE; clears any earlier summary version (§4.2). */
 export async function savePaymentStep(
   db: Db,
   sessionId: string,
@@ -128,7 +138,7 @@ export async function savePaymentStep(
   return rows[0] as CheckoutSession;
 }
 
-/** Step 3 (FR-4.7): the customer has seen the summary identified by `summaryVersion`. */
+/** CHK-EXT-04 (FR-4.9): step = REVIEWED, storing the summary version the customer saw. */
 export async function saveReviewStep(
   db: Db,
   sessionId: string,
@@ -145,7 +155,7 @@ export async function saveReviewStep(
   return rows[0] as CheckoutSession;
 }
 
-/** The order is placed. The single-use payment token is discarded. */
+/** §4.3 step 3: step = CONFIRMED. §9.2: the single-use payment token is discarded. */
 export async function markConfirmed(tx: Db, sessionId: string): Promise<void> {
   await tx.query(
     `UPDATE checkout_sessions SET step = 'CONFIRMED', payment_token = NULL, updated_at = now() WHERE id = $1`,

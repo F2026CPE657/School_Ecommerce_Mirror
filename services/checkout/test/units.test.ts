@@ -13,7 +13,7 @@ import type { PaymentGateway } from '../src/integrations/payment-gateway.ts';
 import { applyRate, computeTotals, fromCents, toCents } from '../src/money.ts';
 import { ADDRESS } from './helpers.ts';
 
-describe('money (FR-4.7, Table 6-7)', () => {
+describe('money (ICD Table 6-7)', () => {
   it('converts between strings and cents', () => {
     expect(toCents('15.78')).toBe(1578);
     expect(fromCents(5)).toBe('0.05');
@@ -64,7 +64,7 @@ describe('configFromEnv', () => {
   });
 });
 
-describe('payment gateway resilience', () => {
+describe('payment gateway timeout and circuit breaker (ICD §5.6.2)', () => {
   function gatewayThat(authorize: PaymentGateway['authorize']): PaymentGateway {
     return { describeToken: vi.fn(), authorize, voidAuthorization: vi.fn() };
   }
@@ -104,7 +104,7 @@ describe('payment gateway resilience', () => {
   });
 });
 
-describe('validateAddress (FR-4.3, TC-INT-006)', () => {
+describe('validateAddress (ICD v1.0 only; address validation withdrawn in v1.2 §5.7)', () => {
   it('falls back to UNVERIFIED when the validator throws', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const address = { ...ADDRESS };

@@ -1,15 +1,16 @@
 import type { PaymentMethodCode } from './config.ts';
 import { validationError } from './errors.ts';
 
-// Server-side request validation (ICD §5.1.1). Every body is checked against
-// its OpenAPI schema before any of it reaches a query. Messages name the field
-// but never echo its value, since a rejected body may hold payment data.
+// Server-side request validation (ICD v1.2 §9.4): every body, header, path
+// parameter, and query parameter is validated against its §5.1 schema before
+// any of it reaches a query (TC-SEC-005). Messages name the field but never
+// echo its value, since a rejected body may hold payment data (§9.2).
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/** A shipping address (OpenAPI Address). `line2` is null when absent. */
+/** A shipping address (Table 6-1 shippingAddress). `line2` is null when absent. */
 export interface Address {
   line1: string;
   line2: string | null;
@@ -19,15 +20,15 @@ export interface Address {
   country: string;
 }
 
-/** POST /checkout/address's body (OpenAPI ShippingAddressRequest). */
+/** CHK-EXT-01's request body. */
 export type ShippingAddressRequest =
   | { kind: 'saved'; savedAddressId: string }
   | { kind: 'new'; address: Address; contactEmail: string | undefined };
 
 /**
- * FR-4.3: postal-code formats per destination country. Countries not listed
- * get a permissive alphanumeric check and are left to the address-validation
- * service.
+ * FR-4.3: postal-code formats per destination country ("format validated per
+ * country", CHK-EXT-01). Countries not listed get a permissive alphanumeric
+ * check.
  */
 const POSTAL_CODE_FORMATS: Readonly<Record<string, RegExp>> = {
   US: /^\d{5}(-\d{4})?$/,
@@ -37,8 +38,9 @@ const POSTAL_CODE_FORMATS: Readonly<Record<string, RegExp>> = {
 const ANY_POSTAL_CODE = /^[A-Za-z0-9][A-Za-z0-9 -]{1,9}$/;
 
 /**
- * FR-4.2, FR-4.4: exactly one of `savedAddressId` (a saved address) or
- * `address` (a new one, plus `contactEmail` for a guest).
+ * CHK-EXT-01 (FR-4.2, FR-4.4): exactly one of savedAddressId (registered users
+ * only) or address, plus contactEmail for a guest. Both or neither is 400
+ * VALIDATION_ERROR.
  */
 export function parseShippingAddressRequest(body: unknown): ShippingAddressRequest {
   const obj = requireObject(body);
@@ -65,9 +67,10 @@ export function parseShippingAddressRequest(body: unknown): ShippingAddressReque
 }
 
 /**
- * FR-4.3: a new address must be complete and well formed (required fields
- * present, lengths within limits, ISO country code, postal code in the
- * country's format) before it is sent to the address-validation service.
+ * FR-4.3: every required address field is checked for presence and format
+ * with regular expressions before the step is accepted: line1 1-200 chars,
+ * line2 0-200, city and region 1-100, postalCode in the country's format, and
+ * country an ISO 3166-1 alpha-2 code (TC-CHK-005).
  */
 export function parseAddressInput(value: unknown): Address {
   const obj = requireObject(value, 'address');
@@ -89,9 +92,10 @@ export function parseAddressInput(value: unknown): Address {
 }
 
 /**
- * FR-4.5: the chosen method must be one of the enabled ones, and the only
- * other field allowed is the gateway's opaque token. Raw card fields such as a
- * card number or CVV are refused outright (TC-SEC-004).
+ * CHK-EXT-03 (FR-4.5): method must be one of the values CHK-EXT-02 returns,
+ * and the only other field allowed is the gateway's opaque paymentToken. A
+ * body with raw card fields (e.g. cardNumber, pan, cvv) is rejected with 400,
+ * without logging it (§9.2, TC-SEC-004).
  */
 export function parsePaymentMethodSelection(
   body: unknown,
@@ -110,7 +114,7 @@ export function parsePaymentMethodSelection(
   return { method: method as PaymentMethodCode, paymentToken };
 }
 
-/** POST /checkout/confirm's body (OpenAPI ConfirmOrderRequest). */
+/** CHK-EXT-05's request body: the summaryVersion from the most recent CHK-EXT-04. */
 export function parseConfirmOrderRequest(body: unknown): { summaryVersion: string } {
   const obj = requireObject(body);
   rejectUnknownFields(obj, ['summaryVersion']);
@@ -121,7 +125,7 @@ export function parseConfirmOrderRequest(body: unknown): { summaryVersion: strin
   return { summaryVersion };
 }
 
-/** ICD §9.6: the Idempotency-Key header must be a client-generated UUID v4. */
+/** §5.1.1, §9.6: CHK-EXT-05 requires an Idempotency-Key header that is a UUID v4. */
 export function parseIdempotencyKey(header: string | undefined): string {
   if (header === undefined || !UUID_V4.test(header)) {
     throw validationError('Idempotency-Key header must be a UUID v4.', 'Idempotency-Key');
@@ -129,7 +133,7 @@ export function parseIdempotencyKey(header: string | undefined): string {
   return header.toLowerCase();
 }
 
-/** An orderId path parameter must be a UUID. */
+/** CHK-EXT-07/08: 400 VALIDATION_ERROR if orderId is not a well-formed UUID. */
 export function parseOrderId(value: string): string {
   if (!UUID.test(value)) throw validationError('orderId must be a UUID.', 'orderId');
   return value.toLowerCase();
@@ -158,7 +162,7 @@ function requireObject(value: unknown, field?: string): Record<string, unknown> 
   return value as Record<string, unknown>;
 }
 
-/** The schemas set additionalProperties: false. */
+/** Rejects fields the §5.1 request schemas don't define. */
 function rejectUnknownFields(obj: Record<string, unknown>, allowed: string[], prefix = ''): void {
   for (const key of Object.keys(obj)) {
     if (!allowed.includes(key)) throw validationError(`Unexpected field ${prefix}${key}.`, `${prefix}${key}`);

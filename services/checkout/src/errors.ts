@@ -4,8 +4,12 @@ import { ApiError } from '@ecommerce/shared';
 
 import { isDatabaseUnavailable } from './db.ts';
 
-// Constructors for the Error Code Catalog (ICD Table 7-1), so routes read as
-// `throw cartEmpty()` and every message matches the OpenAPI examples.
+// Constructors for the Error Code Catalog (ICD v1.2 §7, Table 7-1), so routes
+// read as `throw cartEmpty()` and the status and code always agree.
+// ICD v1.2 gaps: v1.2 adds 502 DEPENDENCY_UNAVAILABLE (Cart or Auth Service
+// unreachable) and, for CHK-INT-01 only, 404 ORDER_NOT_FOUND and 409
+// INVALID_STATUS_TRANSITION. None of these is raised yet; an unreachable Auth
+// Service currently returns 503 SERVICE_UNAVAILABLE.
 
 export function validationError(message: string, field?: string): ApiError {
   return new ApiError(400, 'VALIDATION_ERROR', message, field ? { field } : {});
@@ -23,7 +27,7 @@ export function cartEmpty(): ApiError {
   return new ApiError(409, 'CART_EMPTY', 'Your cart is empty.');
 }
 
-/** `requiredStep` names the step the client must complete first. */
+/** §4.2 Ordering: details.requiredStep names the step that must be completed first. */
 export function stepOutOfOrder(requiredStep: 'ADDRESS' | 'PAYMENT' | 'REVIEW'): ApiError {
   const message = {
     ADDRESS: 'Complete the shipping address step first.',
@@ -46,9 +50,11 @@ export function serviceUnavailable(): ApiError {
 }
 
 /**
- * Register last. Renders the uniform error envelope (SDD §5.4), always with a
- * `details` object, and never includes stack traces, database text, raw
- * gateway responses, or the request body (which may hold payment fields).
+ * Register last. ICD v1.2 §7: renders the uniform error envelope
+ * { error: { code, message, details } } (SDD §5.4), always with a details
+ * object. Internal details (stack traces, raw database text, raw gateway
+ * responses) are never included, and neither is the request body, which may
+ * hold payment fields (§9.2).
  */
 export function checkoutErrorHandler(err: unknown, _req: Request, res: Response, _next: NextFunction): void {
   if ((err as { type?: unknown } | null)?.type === 'entity.parse.failed') {
@@ -59,7 +65,8 @@ export function checkoutErrorHandler(err: unknown, _req: Request, res: Response,
     return;
   }
   if (isDatabaseUnavailable(err)) {
-    // No change was made, so the client may retry (OpenAPI ServiceUnavailable).
+    // Table 7-1 503 SERVICE_UNAVAILABLE, §8.1: the database is temporarily
+    // unreachable; the request made no change and may be retried (TC-INT-006).
     console.error('database unavailable:', (err as Error).message);
     const { code, message, details } = serviceUnavailable();
     res.status(503).json({ error: { code, message, details: details ?? {} } });

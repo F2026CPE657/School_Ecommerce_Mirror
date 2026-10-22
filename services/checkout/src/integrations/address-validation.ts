@@ -1,8 +1,11 @@
 import type { Address } from '../validation.ts';
 
-// The third-party address-validation service (ICD §5.7). Checkout reaches it
-// only through AddressValidator, so a stub stands in until a real provider is
-// chosen.
+// ICD v1.2 gap: this whole module is from ICD v1.0. ICD v1.2 §5.7 withdrew
+// the external address-validation service: FR-4.3 now requires local format
+// (regular-expression) checks only, done in validation.ts. The
+// addressValidation field and ADDRESS_UNDELIVERABLE error are removed in
+// v1.2, and the STP address-validation test cases are retired. Delete this
+// module when the code is brought up to v1.2.
 
 export type AddressValidationResult = 'VERIFIED' | 'NORMALIZED' | 'UNVERIFIED';
 
@@ -16,10 +19,9 @@ export interface AddressValidator {
 }
 
 /**
- * FR-4.3, TC-INT-006: asks the validator, but never lets an outage block
+ * ICD v1.0 behaviour: asks the validator, but never lets an outage block
  * checkout. If it fails or takes longer than `timeoutMs`, the address is
- * accepted as entered and marked UNVERIFIED so the client can warn the
- * customer.
+ * accepted as entered and marked UNVERIFIED.
  */
 export async function validateAddress(
   validator: AddressValidator,
@@ -35,13 +37,13 @@ export async function validateAddress(
 }
 
 /**
- * A stand-in validator for development and tests, following
+ * ICD v1.0 stand-in validator for development and tests, following
  * test_data/23_test_inputs_checkout_address.csv:
  *
- * - line1 containing "Unreachable": behaves like an outage (TC-INT-006).
+ * - line1 containing "Unreachable": behaves like an outage.
  * - line1 containing "Undeliverable": rejected as undeliverable.
  * - otherwise: region and postal code upper-cased and spacing tidied; the
- *   result is NORMALIZED if that changed anything, else VERIFIED (TC-INT-005).
+ *   result is NORMALIZED if that changed anything, else VERIFIED.
  */
 export function createStubAddressValidator(): AddressValidator {
   return {

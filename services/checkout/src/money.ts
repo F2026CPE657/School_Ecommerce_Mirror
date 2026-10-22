@@ -1,6 +1,6 @@
-// Monetary arithmetic in integer cents, so there is no floating-point
-// rounding. Amounts cross the API as decimal strings with two fractional
-// digits (ICD §5.1.1).
+// Monetary computation rules (ICD v1.2 Table 6-7), in integer cents so there
+// is no floating-point rounding. §5.1.1: amounts cross the API as decimal
+// strings with two fractional digits in the store's base currency.
 
 /** "15.78" -> 1578. */
 export function toCents(amount: string): number {
@@ -39,15 +39,20 @@ export interface Totals {
   currency: string;
 }
 
-/** Table 6-7: quantity × unitPrice. Exact in cents, so no rounding is needed. */
+/** Table 6-7 lineTotal: quantity × unitPrice. Exact in cents, so half-up rounding never applies. */
 export function lineTotal(line: PricedLine): string {
   return fromCents(line.quantity * toCents(line.unitPrice));
 }
 
 /**
- * FR-4.7: the order's totals. Subtotal is the sum of the line totals; tax is
- * the configured rate applied to the subtotal; shipping is the configured flat
- * fee; total = subtotal + tax + shipping, and is the amount authorized.
+ * Table 6-7 totals for the summary (FR-4.9) and the order:
+ *  - subtotal: the sum of all line totals.
+ *  - tax: rounded half-up to 2 decimal places.
+ *  - total: subtotal + tax + shippingFee; equal to the amount authorized and
+ *    to payments.amount.
+ * The ICD leaves the tax and shipping rules out of scope. Here, tax is the
+ * configured TAX_RATE times the subtotal and shipping is the flat
+ * SHIPPING_FEE; neither depends on the address yet.
  */
 export function computeTotals(
   lines: PricedLine[],

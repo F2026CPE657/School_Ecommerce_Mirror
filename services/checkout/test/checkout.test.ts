@@ -38,7 +38,7 @@ async function guestWithCart() {
 }
 
 describe('POST /checkout/address (CHK-EXT-01)', () => {
-  it('accepts a complete guest address and starts the session (TC-CHK-002, FR-3.7)', async () => {
+  it('accepts a complete guest address and starts the session (FR-3.7, FR-4.2; TC-CART-013)', async () => {
     const { app } = buildApp(db);
     const headers = await guestWithCart();
 
@@ -59,7 +59,7 @@ describe('POST /checkout/address (CHK-EXT-01)', () => {
     expect(ttl).toBeLessThanOrEqual(DEFAULT_CONFIG.sessionTtlSeconds + 1);
   });
 
-  it('returns the normalized address when the validator corrects it (TC-INT-005)', async () => {
+  it('returns the normalized address when the validator corrects it (ICD v1.0 only; address validation withdrawn in v1.2 §5.7)', async () => {
     const { app } = buildApp(db);
     const headers = await guestWithCart();
 
@@ -73,7 +73,7 @@ describe('POST /checkout/address (CHK-EXT-01)', () => {
     expect(res.body.shippingAddress).toMatchObject({ region: 'WESTMINSTER', postalCode: 'SW1A 2AA', line2: null });
   });
 
-  it('continues UNVERIFIED when the address-validation service is down (TC-INT-006)', async () => {
+  it('continues UNVERIFIED when the address-validation service is down (ICD v1.0 only; address validation withdrawn in v1.2 §5.7)', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { app } = buildApp(db);
     const headers = await guestWithCart();
@@ -87,7 +87,7 @@ describe('POST /checkout/address (CHK-EXT-01)', () => {
     expect(res.body.addressValidation).toBe('UNVERIFIED');
   });
 
-  it('continues UNVERIFIED when the validator is too slow', async () => {
+  it('continues UNVERIFIED when the validator is too slow (ICD v1.0 only; address validation withdrawn in v1.2 §5.7)', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { app } = buildApp(db, {
       addressValidator: { validate: (_a, signal) => new Promise((_r, reject) => signal.addEventListener('abort', () => reject(signal.reason))) },
@@ -99,7 +99,7 @@ describe('POST /checkout/address (CHK-EXT-01)', () => {
     expect(res.body.addressValidation).toBe('UNVERIFIED');
   });
 
-  it('returns 422 ADDRESS_UNDELIVERABLE when the validator rejects the address', async () => {
+  it('returns 422 ADDRESS_UNDELIVERABLE when the validator rejects the address (ICD v1.0 only; address validation withdrawn in v1.2 §5.7)', async () => {
     const { app } = buildApp(db);
 
     const res = await post(app, '/checkout/address', await guestWithCart(), {
@@ -120,7 +120,7 @@ describe('POST /checkout/address (CHK-EXT-01)', () => {
     ['country not ISO alpha-2', { ...ADDRESS, country: 'USA' }, 'address.country'],
     ['line1 too long', { ...ADDRESS, line1: 'x'.repeat(201) }, 'address.line1'],
     ['an unknown field', { ...ADDRESS, county: 'Sangamon' }, 'address.county'],
-  ])('rejects an address with %s with 400 (TC-CHK-003, FR-4.3)', async (_what, address, field) => {
+  ])('rejects an address with %s with 400 (FR-4.3; TC-CHK-005)', async (_what, address, field) => {
     const { app } = buildApp(db);
 
     const res = await post(app, '/checkout/address', await guestWithCart(), { address, contactEmail: 'g@example.com' });
@@ -151,7 +151,7 @@ describe('POST /checkout/address (CHK-EXT-01)', () => {
     expect(res.body.error.code).toBe('VALIDATION_ERROR');
   });
 
-  it('requires contactEmail from a guest (FR-3.7)', async () => {
+  it('requires contactEmail from a guest (FR-3.7, FR-4.16)', async () => {
     const { app } = buildApp(db);
 
     const res = await post(app, '/checkout/address', await guestWithCart(), { address: ADDRESS });
@@ -169,7 +169,7 @@ describe('POST /checkout/address (CHK-EXT-01)', () => {
     expect(res.body.error.details).toEqual({ field: 'contactEmail' });
   });
 
-  it("does not let a guest use a saved address (FR-4.4)", async () => {
+  it("does not let a guest use a saved address (FR-4.4; ICD v1.2 expects 400, not 401)", async () => {
     const { app, addressBook } = buildApp(db);
 
     const res = await post(app, '/checkout/address', await guestWithCart(), {
@@ -180,7 +180,7 @@ describe('POST /checkout/address (CHK-EXT-01)', () => {
     expect(addressBook.getSavedAddress).not.toHaveBeenCalled();
   });
 
-  it("uses a registered user's saved address from the Auth Service (TC-CHK-004, FR-4.4)", async () => {
+  it("uses a registered user's saved address from the Auth Service (FR-4.4, AUTH-INT-01; TC-CHK-006)", async () => {
     const { app, addressBook } = buildApp(db);
     addressBook.getSavedAddress.mockResolvedValue({ ...ADDRESS, line2: null });
     await seedUserCart(db, 'user-saved', [{ productId, quantity: 1 }]);
@@ -201,7 +201,7 @@ describe('POST /checkout/address (CHK-EXT-01)', () => {
   it.each([
     [403, new ApiError(403, 'FORBIDDEN', 'Access denied.')],
     [404, new ApiError(404, 'RESOURCE_NOT_FOUND', 'Address not found.')],
-  ])('passes on %i from the saved-address lookup', async (status, error) => {
+  ])('passes on %i from the saved-address lookup (ICD v1.2 expects a uniform 403)', async (status, error) => {
     const { app, addressBook } = buildApp(db);
     addressBook.getSavedAddress.mockRejectedValue(error);
     await seedUserCart(db, `user-${status}`, [{ productId, quantity: 1 }]);
@@ -286,7 +286,7 @@ describe('POST /checkout/address (CHK-EXT-01)', () => {
 });
 
 describe('GET /checkout/payment-methods (CHK-EXT-02)', () => {
-  it('lists the enabled payment methods (TC-CHK-005, FR-4.5)', async () => {
+  it('lists the enabled payment methods (FR-4.5; TC-CHK-007, TC-CHK-008)', async () => {
     const { app } = buildApp(db);
 
     const res = await get(app, '/checkout/payment-methods', user('u-pm'));
@@ -324,7 +324,7 @@ describe('POST /checkout/payment-method (CHK-EXT-03)', () => {
     return { app, headers, cartId, paymentGateway };
   }
 
-  it('returns 409 before the address step (TC-CHK-001, FR-4.1)', async () => {
+  it('returns 409 before the address step (FR-4.1, ICD §4.2; TC-CHK-001, TC-CHK-002)', async () => {
     const { app } = buildApp(db);
 
     const res = await post(app, '/checkout/payment-method', await guestWithCart(), { method: 'CARD', paymentToken: 'tok_visa' });
@@ -337,7 +337,7 @@ describe('POST /checkout/payment-method (CHK-EXT-03)', () => {
     });
   });
 
-  it('records the method and returns only display details (FR-4.5)', async () => {
+  it('records the method and returns only display details (FR-4.5, FR-4.6; TC-CHK-009)', async () => {
     const { app, headers } = await atAddressStep();
 
     const res = await post(app, '/checkout/payment-method', headers, { method: 'CARD', paymentToken: 'tok_visa_secret' });
@@ -351,7 +351,7 @@ describe('POST /checkout/payment-method (CHK-EXT-03)', () => {
     expect(JSON.stringify(res.body)).not.toContain('tok_visa_secret');
   });
 
-  it('refuses raw card fields and never logs them (TC-SEC-004)', async () => {
+  it('refuses raw card fields and never logs them (ICD §9.2; TC-SEC-004)', async () => {
     const logged: unknown[] = [];
     for (const level of ['log', 'warn', 'error'] as const) {
       vi.spyOn(console, level).mockImplementation((...args) => logged.push(...args));
@@ -414,7 +414,7 @@ describe('POST /checkout/payment-method (CHK-EXT-03)', () => {
 });
 
 describe('GET /checkout/summary (CHK-EXT-04)', () => {
-  it('returns 409 before the payment step (FR-4.1)', async () => {
+  it('returns 409 before the payment step (FR-4.1, ICD §4.2)', async () => {
     const { app } = buildApp(db);
     const headers = await guestWithCart();
     await post(app, '/checkout/address', headers, { address: ADDRESS, contactEmail: 'g@example.com' });
@@ -432,7 +432,7 @@ describe('GET /checkout/summary (CHK-EXT-04)', () => {
     expect(res.body.error.details).toEqual({ requiredStep: 'ADDRESS' });
   });
 
-  it('itemizes prices, tax, shipping, and total for review (TC-CHK-007, FR-4.7)', async () => {
+  it('itemizes prices, tax, shipping, and total for review (FR-4.9, Table 6-7; TC-CHK-014)', async () => {
     const { app } = buildApp(db);
     const headers = await guestWithCart();
 

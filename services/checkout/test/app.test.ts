@@ -37,8 +37,8 @@ describe('unknown routes', () => {
   });
 });
 
-describe('error envelope (SDD §5.4)', () => {
-  it('answers 503 SERVICE_UNAVAILABLE when the database is unreachable', async () => {
+describe('error envelope (ICD §7, SDD §5.4)', () => {
+  it('answers 503 SERVICE_UNAVAILABLE when the database is unreachable (ICD §8.1; TC-INT-006)', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
     const res = await request(buildApp(transactional(dbDown())).app).get('/orders').set(user('u'));

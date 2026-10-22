@@ -55,13 +55,13 @@ export interface CheckoutDependencies {
   notifier: Notifier;
 }
 
-/** OpenAPI OrderConfirmation: what confirmOrder returns (Table 6-2). */
+/** ICD Table 6-2 (Order Representation), as returned by CHK-EXT-05. */
 export interface OrderConfirmation extends OrderBase {
   confirmationEmailQueued: boolean;
   accountCreationOffer: { offered: boolean; email: string } | null;
 }
 
-/** OpenAPI CheckoutSummary. */
+/** ICD Table 6-1 (Checkout Session Representation), as returned by CHK-EXT-04. */
 interface CheckoutSummary extends Totals {
   checkoutId: string;
   step: 'REVIEWED';
@@ -73,30 +73,47 @@ interface CheckoutSummary extends Totals {
 }
 
 /**
- * The checkout wizard (ICD §5.1, CHK-EXT-01..05). FR-4.1: checkout is a
- * sequence of steps (address, then payment method, then review, then
- * confirm), and a step called out of order answers 409
- * CHECKOUT_STEP_OUT_OF_ORDER (ICD §4.2).
+ * The checkout wizard, CHK-EXT-01 to CHK-EXT-05 (ICD v1.2 §5.1).
+ *
+ * FR-4.1: checkout is multi-step. ICD §4.2 enforces the order server-side
+ * through a checkout session keyed to the acting cart: payment selection
+ * needs a completed address step, the summary needs a completed payment
+ * step, and confirmation needs a summary issued for the current state. An
+ * out-of-order call returns 409 CHECKOUT_STEP_OUT_OF_ORDER with
+ * details.requiredStep (TC-CHK-001, TC-CHK-002).
  */
 export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependencies): Router {
   const { config, tokens, paymentGateway, addressValidator, addressBook, notifier } = deps;
   const router = Router();
 
   // ---------------------------------------------------------------------------
-  // CHK-EXT-01: Submit shipping address (Step 1).
-  // Implements FR-4.1, FR-4.2 (collect a shipping address), FR-4.3 (validate
-  // it), FR-4.4 (registered users may pick a saved address), and FR-3.7
-  // (guests can check out without an account).
+  // CHK-EXT-01  POST /checkout/address — Submit Shipping Address (Step 1)
+  // Traces to: FR-3.7, FR-4.1, FR-4.2, FR-4.3, FR-4.4 (ICD v1.2 §5.1)
+  //
+  // Collects the shipping address for the acting cart (FR-4.2) and opens, or
+  // updates, its checkout session (§4.2). A registered user may reference a
+  // previously saved address (FR-4.4), resolved through AUTH-INT-01 (§5.4),
+  // or supply a new one. A guest (FR-3.7) must supply a new address and a
+  // contact email. Every required field is checked for presence and format
+  // with regular expressions (FR-4.3).
+  //
+  // ICD v1.2 gaps, still following ICD v1.0:
+  //  - The acting cart is read with SQL, not through CART-INT-01 (§5.3).
+  //  - The address also goes to a stub address-validation service, and the
+  //    response carries addressValidation. v1.2 withdrew both (§5.7).
   // ---------------------------------------------------------------------------
   router.post('/checkout/address', async (req: Request, res: Response) => {
     const identity = identify(req, tokens, { allowGuest: true });
     const request = parseShippingAddressRequest(req.body);
 
-    // FR-4.4: saved addresses belong to accounts, so a guest can't use one.
+    // FR-4.4: only registered users may use a saved address.
+    // ICD v1.2 gap: CHK-EXT-01 lists "a guest supplied savedAddressId" as 400
+    // VALIDATION_ERROR; this returns 401.
     if (request.kind === 'saved' && identity.kind === 'guest') throw unauthorized('Sign in to use a saved address.');
 
-    // FR-3.7: a guest must give an email address for the order confirmation.
-    // For a registered user the email comes from their account, so a supplied
+    // FR-3.7, FR-4.16: a guest must give a contact email, which receives the
+    // order emails, because a guest order has no account. For a registered
+    // user it is the access token's email claim (§4.3 step 3), so a supplied
     // contactEmail is ignored.
     let contactEmail: string | null;
     if (identity.kind === 'guest') {
@@ -108,13 +125,14 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
       contactEmail = identity.email ?? null;
     }
 
-    // You can't check out an empty cart.
+    // CHK-EXT-01 409 CART_EMPTY: checkout cannot begin with an empty cart.
     const cart = await findCart(db, identity);
     if (cart.kind !== 'active' || (await getCartLines(db, cart.cartId)).length === 0) throw cartEmpty();
 
-    // FR-4.4: a saved address is fetched from the Auth Service, which checks
-    // that it belongs to this user (403 otherwise, 404 if it doesn't exist).
-    // FR-4.3: a new address has already passed local validation above.
+    // FR-4.4, AUTH-INT-01 (§5.4): fetch the saved address from the Auth
+    // Service, forwarding the customer's access token so it can check that
+    // they own it. FR-4.3: a new address has already passed the local format
+    // checks in parseShippingAddressRequest.
     let entered: Address;
     if (request.kind === 'new') {
       entered = request.address;
@@ -124,14 +142,16 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
       throw unauthorized('Sign in to use a saved address.');
     }
 
-    // FR-4.3, TC-INT-005/006: the third-party validator may correct the
-    // address (NORMALIZED) or reject it as undeliverable (422). If it's down,
-    // checkout continues with the address as entered, marked UNVERIFIED.
+    // ICD v1.2 gap (§5.7, withdrawn): v1.2 has no external address
+    // validation, no addressValidation field, and no 422
+    // ADDRESS_UNDELIVERABLE. This still calls the ICD v1.0 stub validator.
     const validated = await validateAddress(addressValidator, entered, config.addressValidationTimeoutMs);
     if (validated.result === 'UNDELIVERABLE') {
       throw new ApiError(422, 'ADDRESS_UNDELIVERABLE', "We can't deliver to this address.");
     }
 
+    // §4.2 Invalidation: a new address clears any payment selection and
+    // summary (done in saveAddressStep).
     const session = await saveAddressStep(db, {
       cartId: cart.cartId,
       userId: identity.kind === 'user' ? identity.userId : null,
@@ -152,42 +172,56 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
   });
 
   // ---------------------------------------------------------------------------
-  // CHK-EXT-02: List available payment methods.
-  // Implements FR-4.5: offers only the methods enabled by
-  // PAYMENT_METHODS_ENABLED. Needs a valid caller, but no checkout session.
+  // CHK-EXT-02  GET /checkout/payment-methods — List Available Payment Methods
+  // Traces to: FR-4.5 (ICD v1.2 §5.1); TC-CHK-007, TC-CHK-008
+  //
+  // Returns the payment methods currently enabled for checkout, from which
+  // the customer selects one at step 2 (FR-4.5). The list is driven by the
+  // PAYMENT_METHODS_ENABLED environment variable, and tells the client which
+  // Payment Gateway client-side SDK flow to use to get a payment token. Does
+  // not require or alter a checkout session.
   // ---------------------------------------------------------------------------
   router.get('/checkout/payment-methods', async (req: Request, res: Response) => {
     const identity = identify(req, tokens, { allowGuest: true });
-    // A guest's token must still belong to a cart (401 otherwise).
+    // CHK-EXT-02 401: no credential resolves an active cart.
     if (identity.kind === 'guest') await findCart(db, identity);
 
     res.json({
       paymentMethods: config.paymentMethodsEnabled.map((method) => ({
         method,
         displayName: PAYMENT_METHOD_NAMES[method],
-        // Card details go straight from the browser to the gateway's SDK, which
-        // returns a token; they never touch this service (TC-SEC-004).
+        // §9.2: card details go straight into the gateway's SDK, which returns
+        // a single-use token; they never reach FreshCart (TC-SEC-004).
         tokenization: 'GATEWAY_CLIENT_SDK',
       })),
     });
   });
 
   // ---------------------------------------------------------------------------
-  // CHK-EXT-03: Select payment method (Step 2).
-  // Implements FR-4.1 (requires the address step first) and FR-4.5 (accept a
-  // supported payment method). Only the gateway's opaque token is accepted;
-  // raw card fields are rejected and never logged (TC-SEC-004). No money is
-  // reserved here.
+  // CHK-EXT-03  POST /checkout/payment-method — Select Payment Method (Step 2)
+  // Traces to: FR-4.1, FR-4.5, FR-4.6 (ICD v1.2 §5.1); TC-CHK-009, TC-SEC-004
+  //
+  // Records the customer's selected payment method against the checkout
+  // session. Only the opaque, single-use token from the Payment Gateway's
+  // client-side SDK is accepted, so full card data never passes through or is
+  // stored by FreshCart (§9.2). Raw card fields are rejected and never logged.
+  // The adapter's describeToken (§5.6.1) supplies the display attributes
+  // (brand, last four digits) shown in the summary. No funds are reserved at
+  // this step; authorization happens only at confirmation (§4.3).
+  //
+  // ICD v1.2 gap: Table 6-1 says paymentMethod never contains an expiry date,
+  // but this response still includes expiryMonth and expiryYear (ICD v1.0).
   // ---------------------------------------------------------------------------
   router.post('/checkout/payment-method', async (req: Request, res: Response) => {
     const identity = identify(req, tokens, { allowGuest: true });
     const { method, paymentToken } = parsePaymentMethodSelection(req.body, config.paymentMethodsEnabled);
 
+    // §4.2 Ordering: the address step must be complete first.
     const session = await activeSession(identity);
     if (!session) throw stepOutOfOrder('ADDRESS');
 
-    // Ask the gateway what the token is, so the customer can see the card
-    // brand and last four digits they chose. 422 if the token is unusable.
+    // §5.6.1 describeToken: 422 PAYMENT_TOKEN_INVALID if the gateway reports
+    // the token as unknown, expired, or used; 502 if it can't be reached.
     let details: PaymentMethodDetails;
     try {
       details = await paymentGateway.describeToken(paymentToken, method, AbortSignal.timeout(config.paymentGatewayTimeoutMs));
@@ -195,7 +229,7 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
       throw gatewayError(err);
     }
 
-    // ICD §4.2: choosing a payment method again invalidates any earlier review.
+    // §4.2 Invalidation: a new payment selection clears any earlier summary.
     const updated = await savePaymentStep(db, session.id, details, paymentToken, config.sessionTtlSeconds);
     res.json({
       checkoutId: updated.id,
@@ -207,10 +241,18 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
   });
 
   // ---------------------------------------------------------------------------
-  // CHK-EXT-04: Retrieve order summary for review (Step 3).
-  // Implements FR-4.1 (requires the payment step first) and FR-4.7 (the
-  // customer reviews an itemized summary with tax, shipping, and total before
-  // submitting). Unit prices are the cart's price snapshots.
+  // CHK-EXT-04  GET /checkout/summary — Retrieve Order Summary for Review (Step 3)
+  // Traces to: FR-4.1, FR-4.9 (ICD v1.2 §5.1); TC-CHK-014
+  //
+  // Returns the complete order summary the customer must review before
+  // submitting (FR-4.9): items, quantities, unit prices, line totals,
+  // subtotal, tax, shipping fee, and total, with the shipping address and a
+  // masked payment method. Unit prices are the cart items' price snapshots.
+  // Arithmetic follows Table 6-7. summaryVersion fingerprints everything shown
+  // and must be echoed on confirmation. Sets the session to REVIEWED; reserves
+  // no inventory or funds.
+  //
+  // ICD v1.2 gap: the cart is read with SQL, not through CART-INT-01 (§5.3).
   // ---------------------------------------------------------------------------
   router.get('/checkout/summary', async (req: Request, res: Response) => {
     const identity = identify(req, tokens, { allowGuest: true });
@@ -218,9 +260,11 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
     const cart = await findCart(db, identity);
     if (cart.kind !== 'active') throw cartEmpty();
     const session = await loadLiveSession(db, cart.cartId);
+    // §4.2 Ordering: the summary needs a completed payment step.
     if (!session || session.step === 'CONFIRMED') throw stepOutOfOrder('ADDRESS');
     if (session.step === 'ADDRESS_COMPLETE' || !session.paymentMethod) throw stepOutOfOrder('PAYMENT');
 
+    // CHK-EXT-04 409 CART_EMPTY: all items were removed after checkout began.
     const lines = await getCartLines(db, cart.cartId);
     if (lines.length === 0) throw cartEmpty();
 
@@ -230,16 +274,28 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
   });
 
   // ---------------------------------------------------------------------------
-  // CHK-EXT-05: Confirm and place the order.
-  // Implements FR-4.6 (authorize payment), FR-4.8 (create the order with
-  // immutable prices), FR-4.9 (send a confirmation email), FR-4.12 (don't
-  // oversell inventory), FR-3.9 (convert the cart into the order), FR-3.10
-  // (clear the cart afterwards), FR-3.8 (offer a guest an account), and
-  // FR-1.15 (registered users' orders go into their history).
+  // CHK-EXT-05  POST /checkout/confirm — Confirm and Place Order
+  // Traces to: FR-1.19, FR-3.7, FR-3.8, FR-3.9, FR-3.10, FR-3.11, FR-4.7,
+  //   FR-4.8, FR-4.10, FR-4.11, FR-4.12, FR-4.13, FR-4.16 (ICD v1.2 §5.1, §4.3)
   //
-  // ICD §4.3: all of it happens in one database transaction. If anything
-  // fails, the transaction rolls back: no order exists, inventory is
-  // unchanged, and the cart stays ACTIVE (TC-DB-002, TC-INT-002).
+  // Places the order the customer has just reviewed. Checks the session is
+  // REVIEWED and the summaryVersion still matches. Then, in one transaction:
+  // decrements inventory (FR-4.13), creates the persistent order with a
+  // unique identifier (FR-4.10, FR-4.11), records the payment, and converts
+  // and clears the cart (FR-3.10, FR-3.11). After commit it queues the
+  // confirmation email (FR-4.16). The 201 body is the order confirmation
+  // presented to the user (FR-4.12). For a guest checkout (FR-3.7) it also
+  // carries the account-creation offer (FR-3.8). For every non-2xx response
+  // nothing was persisted, inventory is unchanged, and the cart is still
+  // ACTIVE (TC-DB-002, TC-INT-002).
+  //
+  // ICD v1.2 gaps, still following ICD v1.0:
+  //  - §4.3 steps 1-2: v1.2 reads and re-validates the cart through
+  //    CART-INT-01 (FR-3.9), then authorizes payment *before* the transaction
+  //    opens (FR-4.7), so no network call is made while row locks are held.
+  //    Here, authorization runs inside the transaction (see below).
+  //  - §5.6.2: v1.2 sends the gateway a checkout attempt key (checkout
+  //    session ID + Idempotency-Key). Here the order ID is sent.
   // ---------------------------------------------------------------------------
   router.post('/checkout/confirm', async (req: Request, res: Response) => {
     const idempotencyKey = parseIdempotencyKey(req.get('Idempotency-Key'));
@@ -247,8 +303,10 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
     const body = parseConfirmOrderRequest(req.body);
     const fp = fingerprint(identity, body);
 
-    // ICD §9.6, TC-REL-002: a retry of a request that already placed an order
-    // gets the original response back, and no second order or charge.
+    // §9.6: a repeat with the same Idempotency-Key, body, and identity within
+    // 24 hours returns the original 201 with Idempotent-Replayed: true and does
+    // nothing else (TC-REL-002). A different body or identity is 409
+    // IDEMPOTENCY_KEY_REUSED.
     const stored = await findStoredResponse<OrderConfirmation>(db, idempotencyKey, fp);
     if (stored) {
       sendConfirmation(res, stored, identity, true);
@@ -256,13 +314,16 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
     }
 
     // Set once the gateway has been asked to authorize, so a rollback after
-    // that point can release the authorization.
+    // that point can void the authorization (§4.3 step 4).
     let authorizationRef: string | undefined;
     let outcome: { replayed: OrderConfirmation } | { placed: OrderConfirmation; emailTo: string | null };
     try {
       outcome = await withTransaction(db, async (tx) => {
-        // CART-INT-01: lock and read the cart. A second confirmation of the
-        // same cart waits here until the first commits or rolls back.
+        // §4.3 step 3, §5.3: lock the originating cart row (SELECT ... FOR
+        // UPDATE) and check it is still ACTIVE. Two confirmations of the same
+        // cart run one after the other: the second sees CONVERTED and gets 409
+        // CART_ALREADY_CONVERTED, or, with the same Idempotency-Key, the
+        // first one's replayed result.
         const cart = await findCart(tx, identity, { forUpdate: true });
         if (cart.kind === 'converted') {
           // The same request may have just been placed by a concurrent retry.
@@ -272,6 +333,8 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
         }
         if (cart.kind === 'none') throw cartEmpty();
 
+        // §4.2 Ordering: confirmation needs the REVIEWED step (409
+        // requiredStep REVIEW); an expired session is 410.
         const session = await loadLiveSession(tx, cart.cartId, { forUpdate: true });
         if (!session || session.step !== 'REVIEWED' || !session.paymentMethod || !session.paymentToken) {
           throw stepOutOfOrder('REVIEW');
@@ -280,15 +343,18 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
         const lines = await getCartLines(tx, cart.cartId);
         if (lines.length === 0) throw cartEmpty();
 
-        // FR-4.7: the customer must be confirming exactly what they reviewed.
-        // If the cart, address, or payment changed since, they review again.
+        // FR-4.9, §4.3 step 1: the cart, address, payment selection, tax, and
+        // shipping must still match the summaryVersion the customer reviewed;
+        // otherwise 409 SUMMARY_STALE and they review again.
         const summary = buildSummary(session, lines, config);
         if (body.summaryVersion !== summary.summaryVersion || session.summaryVersion !== summary.summaryVersion) {
           throw new ApiError(409, 'SUMMARY_STALE', 'Your order changed since you reviewed it. Please review again.');
         }
 
-        // PCAT-INT-02, FR-4.12, TC-CHK-012: take the items out of stock, or
-        // refuse the whole order if any is short.
+        // FR-4.13, §5.5: decrement inventory for every line, in ascending
+        // productId order, never below zero. If any line is short, 409
+        // INSUFFICIENT_INVENTORY lists the productIds and everything rolls back
+        // (TC-CHK-019, TC-CHK-020).
         const short = await decrementInventory(tx, lines);
         if (short.length > 0) {
           throw new ApiError(409, 'INSUFFICIENT_INVENTORY', 'Some items are no longer available in the requested quantity.', {
@@ -296,7 +362,11 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
           });
         }
 
-        // FR-4.8: write the order, its line items, and its address snapshot.
+        // FR-4.10, FR-4.11: create the persistent order record (status PLACED)
+        // with a unique orderId. Each cart line's name and price snapshot are
+        // copied into the order items and never change (SRS §3.4, TC-DB-004).
+        // ICD v1.2 gap (§5.2): v1.2 keeps the address snapshot in its own
+        // order_shipping_addresses table; here it is columns on orders.
         const orderId = randomUUID();
         const userId = identity.kind === 'user' ? identity.userId : null;
         const createdAt = await insertOrder(tx, {
@@ -309,12 +379,16 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
           items: summary.items,
         });
 
-        // FR-4.6, TC-CHK-006: authorize the total with the Payment Gateway.
+        // FR-4.7, §5.6: authorize the order total through the Payment
+        // Integration Adapter (TC-INT-001).
+        // ICD v1.2 gap (§4.3 step 2): v1.2 authorizes before the transaction
+        // opens; this call is made inside it, holding the row locks.
         authorizationRef = orderId;
         const { gatewayReference } = await paymentGateway.authorize(
           { paymentToken: session.paymentToken, amount: summary.total, currency: summary.currency, reference: orderId },
           AbortSignal.timeout(config.paymentGatewayTimeoutMs),
         );
+        // Table 6-5: record the payment as AUTHORIZED.
         await insertPayment(tx, {
           orderId,
           gatewayReference,
@@ -323,8 +397,11 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
           currency: summary.currency,
         });
 
-        // CART-INT-02, FR-3.9, FR-3.10: the cart becomes the order and is emptied.
+        // CART-INT-02, FR-3.10, FR-3.11 (§5.3): convert the cart and delete its
+        // items in the same transaction, so no order exists without a cleared
+        // cart and no cart is cleared without an order.
         await clearCart(tx, cart.cartId);
+        // §4.3 step 3: mark the session CONFIRMED; §9.2: discard the token.
         await markConfirmed(tx, session.id);
 
         const emailTo = session.contactEmail;
@@ -345,19 +422,23 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
             ...(session.paymentMethod.last4 ? { last4: session.paymentMethod.last4 } : {}),
             status: 'AUTHORIZED',
           },
-          // FR-4.9: queued right after commit, below.
+          // §5.8: means only that dispatch was queued, right after commit below.
           confirmationEmailQueued: emailTo !== null,
-          // FR-3.8: after a guest checkout, offer to create an account with the
-          // email they gave. The client calls the Auth Service if they accept.
+          // FR-3.8, Table 6-2: for a guest only (null for a registered user),
+          // offer to create an account. If the guest accepts, the client calls
+          // AUTH-EXT-01 itself.
           accountCreationOffer: identity.kind === 'guest' && emailTo ? { offered: true, email: emailTo } : null,
         };
-        // ICD §9.6: saved with the order, so a retry can never place it twice.
+        // §4.3 step 3, §9.6: record the idempotency result in the same
+        // transaction, so a retry can never place the order twice.
         await storeResponse(tx, idempotencyKey, fp, orderId, confirmation);
         return { placed: confirmation, emailTo };
       });
     } catch (err) {
-      // ICD §4.3: the transaction rolled back, so release any authorization
-      // the gateway may have made (best effort; a decline holds no funds).
+      // §4.3 step 4, §5.6.3: the transaction rolled back (no order, inventory
+      // unchanged, cart and session intact for a retry), so void any
+      // authorization. A failed void is only logged, since the gateway is a
+      // stub. A decline holds nothing to void.
       if (authorizationRef && !(err instanceof PaymentDeclinedError)) {
         paymentGateway.voidAuthorization(authorizationRef).catch((voidErr: unknown) => {
           console.error(`could not void authorization for ${authorizationRef}:`, (voidErr as Error).message);
@@ -371,8 +452,9 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
       return;
     }
 
-    // FR-4.9, TC-INT-004: the confirmation email goes out only after commit,
-    // and an email failure never undoes the order.
+    // FR-4.16, §4.3 step 5, §5.8: send ORDER_CONFIRMATION only after commit,
+    // fire-and-forget, so no email goes out for a rolled-back order and an
+    // email outage never fails the order (TC-INT-004).
     if (outcome.emailTo) {
       try {
         notifier.orderConfirmed({
@@ -401,9 +483,10 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
 }
 
 /**
- * FR-4.7: the itemized summary, from the cart's price snapshots and the
- * configured tax and shipping rules. `summaryVersion` fingerprints everything
- * the customer reviewed, so confirm can tell if any of it has changed.
+ * FR-4.9: the itemized summary, from the cart's price snapshots and the
+ * configured tax and shipping rules (Table 6-7). summaryVersion fingerprints
+ * everything the customer reviewed (cart, address, payment selection, tax,
+ * shipping), so confirmation can tell if any of it changed (§4.2).
  */
 function buildSummary(
   session: CheckoutSession,
@@ -427,8 +510,9 @@ function buildSummary(
 }
 
 /**
- * 201 with the order. Location points at the new order for registered users
- * only, since guests can't view orders. A replay carries Idempotent-Replayed.
+ * CHK-EXT-05 201 Created. Location points at the new order for registered
+ * users only, since only they can view orders (§4.1). A replay carries
+ * Idempotent-Replayed: true (§9.6).
  */
 function sendConfirmation(res: Response, body: OrderConfirmation, identity: Identity, replayed: boolean): void {
   if (identity.kind === 'user') res.set('Location', `/orders/${body.orderId}`);
@@ -436,13 +520,15 @@ function sendConfirmation(res: Response, body: OrderConfirmation, identity: Iden
   res.status(201).json(body);
 }
 
-/** Translates the payment gateway's errors into the ICD's error responses. */
+/** §5.6.3 Outcome Mapping: gateway outcomes to CHK-EXT-03/05 error responses. */
 function gatewayError(err: unknown, { atConfirm = false } = {}): unknown {
   if (err instanceof PaymentDeclinedError) {
     return new ApiError(402, 'PAYMENT_DECLINED', 'Your payment was declined.', { declineCategory: err.category });
   }
   if (err instanceof PaymentTokenInvalidError) {
-    // confirmOrder has no 422; a token the gateway won't honor is a decline there.
+    // ICD v1.2 conflict: §5.6.3 maps an invalid token at confirmation to 422
+    // PAYMENT_TOKEN_INVALID, but CHK-EXT-05's error table has no 422. This
+    // answers 402 PAYMENT_DECLINED (OTHER) there; confirm with the ICD owners.
     if (atConfirm) return new ApiError(402, 'PAYMENT_DECLINED', 'Your payment was declined.', { declineCategory: 'OTHER' });
     return new ApiError(422, 'PAYMENT_TOKEN_INVALID', 'Payment details could not be verified. Please re-enter them.');
   }

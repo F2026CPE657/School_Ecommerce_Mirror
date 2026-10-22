@@ -15,7 +15,9 @@ export interface TransactionalDb extends Db {
 
 /**
  * Runs `work` inside BEGIN ... COMMIT on one connection, rolling back if it
- * throws. ICD §4.3: placing an order is all-or-nothing.
+ * throws. ICD v1.2 §4.3 and SRS §3.4: inventory decrement, order creation,
+ * payment recording, and cart clearing commit all-or-nothing (TC-DB-002).
+ * §5.2: READ COMMITTED (PostgreSQL's default) with explicit row locks.
  */
 export async function withTransaction<T>(db: TransactionalDb, work: (tx: Db) => Promise<T>): Promise<T> {
   const client = await db.connect();
@@ -42,7 +44,8 @@ const UNAVAILABLE_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'E
 
 /**
  * True when `err` means the database could not be reached, as opposed to a
- * bad query. These answer 503 SERVICE_UNAVAILABLE so the client may retry.
+ * bad query. §8.1: these answer 503 SERVICE_UNAVAILABLE with no partial
+ * writes, so the client may retry (TC-INT-006).
  */
 export function isDatabaseUnavailable(err: unknown): boolean {
   if (!(err instanceof Error)) return false;

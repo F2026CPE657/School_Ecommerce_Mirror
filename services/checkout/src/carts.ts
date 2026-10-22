@@ -3,11 +3,18 @@ import type { Db } from '@ecommerce/shared';
 import { unauthorized } from './errors.ts';
 import type { Identity } from './identity.ts';
 
-// The cart and inventory interfaces Checkout uses in-process (ICD §5.3–§5.4):
-// CART-INT-01 (read the cart), CART-INT-02 (clear it), and PCAT-INT-02
-// (decrement inventory). They run as SQL on the shared database so they can
-// all take part in the single order-placement transaction (ICD §4.3); the
-// Cart Service's HTTP /internal/carts endpoints can't join a transaction.
+// Cart and inventory access for checkout (ICD v1.2 §5.3, §5.5).
+//
+// - CART-INT-02 (clear the cart, §5.3) and the inventory decrement (§5.5) are,
+//   as v1.2 specifies, direct cross-schema writes made inside the
+//   order-placement transaction (§4.3), so they commit or roll back with the
+//   order.
+// - ICD v1.2 gap: CART-INT-01 should be an internal-route call to the Cart
+//   Service (GET /internal/carts/current with X-Internal-Key and the
+//   forwarded customer credential), which resolves the acting cart, merges a
+//   guest cart into a user's cart, and re-checks availability (FR-3.9). The
+//   Cart Service doesn't have that route yet, so findCart and getCartLines
+//   read the cart tables directly.
 
 export type CartLookup =
   | { kind: 'active'; cartId: string }
@@ -25,13 +32,14 @@ export interface CartLine {
 }
 
 /**
- * CART-INT-01: finds the acting cart for `identity`. A registered user's cart
- * is their ACTIVE one (or else their most recent). A guest's is the one their
- * session token was issued for. Checkout never creates a cart, so an unknown
- * or expired guest token is 401.
+ * Stand-in for CART-INT-01 (§4.1, §5.3): finds the acting cart for
+ * `identity`. A registered user's cart is their ACTIVE one, or else their most
+ * recent. A guest's is the cart their session token was issued for. §4.1: the
+ * Checkout/Order Service never creates a cart, so an absent or unrecognized
+ * guest token returns 401 UNAUTHORIZED.
  *
- * With `forUpdate`, the cart row is locked until the transaction ends, so two
- * confirmations of the same cart run one after the other (ICD §4.3).
+ * With `forUpdate`, the carts row is locked until the transaction ends (§4.3
+ * step 3), so two confirmations of the same cart run one after the other.
  */
 export async function findCart(db: Db, identity: Identity, { forUpdate = false } = {}): Promise<CartLookup> {
   const lock = forUpdate ? 'FOR UPDATE' : '';
@@ -61,7 +69,7 @@ export async function findCart(db: Db, identity: Identity, { forUpdate = false }
   throw unauthorized('Your cart session was not recognized.');
 }
 
-/** CART-INT-01: the cart's lines, oldest first, with their price snapshots. */
+/** Stand-in for CART-INT-01: the cart's lines, oldest first, with their price snapshots. */
 export async function getCartLines(db: Db, cartId: string): Promise<CartLine[]> {
   const { rows } = await db.query(
     `SELECT product_id AS "productId", name, quantity, unit_price_snapshot::text AS "unitPrice"
@@ -73,10 +81,13 @@ export async function getCartLines(db: Db, cartId: string): Promise<CartLine[]> 
 }
 
 /**
- * PCAT-INT-02: takes each line's quantity out of stock. The product rows are
- * locked in a fixed order (by ID) so concurrent checkouts can't deadlock.
- * If any product is short, nothing is changed and the short product IDs are
- * returned; the caller then rolls back (FR-4.12, TC-CHK-012).
+ * §5.5 inventory decrement (FR-4.13): takes each line's quantity out of
+ * products.inventory_count inside the §4.3 transaction. §5.2: the products
+ * rows are locked in ascending product_id order, after the carts row, so
+ * every concurrent confirmation takes locks in the same order and none can
+ * deadlock. No count can go below zero. If any product is short, nothing is
+ * changed and the short product IDs are returned; the caller raises 409
+ * INSUFFICIENT_INVENTORY and rolls back (TC-CHK-019, TC-CHK-020).
  */
 export async function decrementInventory(tx: Db, lines: CartLine[]): Promise<string[]> {
   const wanted = new Map<string, number>();
@@ -103,8 +114,9 @@ export async function decrementInventory(tx: Db, lines: CartLine[]): Promise<str
 }
 
 /**
- * CART-INT-02, FR-3.10: empties the cart and marks it CONVERTED once the order
- * is placed, so the customer's next visit starts a new cart.
+ * CART-INT-02 (§5.3), FR-3.10, FR-3.11: converts the cart into the order
+ * (status CONVERTED) and deletes its items, inside the §4.3 transaction. The
+ * customer's next visit starts a new cart.
  */
 export async function clearCart(tx: Db, cartId: string): Promise<void> {
   await tx.query('DELETE FROM cart_items WHERE cart_id = $1', [cartId]);

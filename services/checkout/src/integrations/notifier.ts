@@ -1,4 +1,4 @@
-/** What the order-confirmation email says (FR-4.9). */
+/** The ORDER_CONFIRMATION email's data (ICD v1.2 §5.8; FR-4.16). */
 export interface OrderConfirmationMessage {
   to: string;
   orderId: string;
@@ -8,17 +8,25 @@ export interface OrderConfirmationMessage {
 }
 
 /**
- * The Notification Component (shared with the Auth Service). Fire-and-forget:
- * `orderConfirmed` only queues the message, and an email outage must never
- * fail or roll back an order (TC-INT-004).
+ * The Notification Component (ICD v1.2 §5.8; SDD §4.5.4): a shared,
+ * asynchronous dispatcher. Fire-and-forget with retry, always called after
+ * the invoking transaction commits, so an email outage cannot block or fail
+ * an order and no email is sent for a rolled-back order (TC-INT-004). The
+ * recipient is orders.contact_email.
+ * ICD v1.2 gaps: v1.2's contract is Notification.send({ to, template:
+ * "ORDER_CONFIRMATION" | "ORDER_STATUS_CHANGED", data: { orderId, status,
+ * previousStatus, items, total, currency } }). Here there is a single
+ * orderConfirmed() call carrying the same order data, and no status-change
+ * emails, because CHK-INT-01 isn't implemented.
  */
 export interface Notifier {
   orderConfirmed(message: OrderConfirmationMessage): void;
 }
 
 /**
- * Logs the email instead of sending it, until the Email Delivery Service is
- * wired up. Delivery happens after the current request, as a real queue would.
+ * Logs the email instead of sending it; the Email Delivery Service is a stub
+ * in this release (ICD §2). Delivery happens after the current request, as a
+ * real queue would.
  */
 export const consoleNotifier: Notifier = {
   orderConfirmed(message) {

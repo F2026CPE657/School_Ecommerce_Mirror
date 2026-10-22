@@ -50,7 +50,7 @@ async function expectNothingChanged(cartId: string, productId: string, inventory
 }
 
 describe('POST /checkout/confirm (CHK-EXT-05)', () => {
-  it('places a guest order in one transaction (TC-CHK-006, TC-CHK-008, TC-CART-007)', async () => {
+  it('places a guest order in one transaction (FR-3.7, ICD §4.3; TC-CART-013, TC-DB-002, TC-INT-001)', async () => {
     const { app, headers, cartId, productId, summary, notifier } = await reviewedGuest();
 
     const res = await confirm(app, headers, summary.summaryVersion);
@@ -75,13 +75,13 @@ describe('POST /checkout/confirm (CHK-EXT-05)', () => {
     expect(res.headers['idempotent-replayed']).toBeUndefined();
 
     const orderId = res.body.orderId as string;
-    // FR-4.12: stock went down by the quantity ordered.
+    // FR-4.13: stock went down by the quantity ordered.
     expect(await inventoryOf(db, productId)).toBe(8);
-    // FR-3.9, FR-3.10: the cart became the order and was emptied.
+    // FR-3.10, FR-3.11: the cart was converted into the order and cleared.
     const { rows: cart } = await db.query('SELECT status FROM carts WHERE id = $1', [cartId]);
     expect(cart[0]).toEqual({ status: 'CONVERTED' });
     expect(await count(db, 'cart_items WHERE cart_id = $1', [cartId])).toBe(0);
-    // FR-4.8: order, items, history, and payment were written.
+    // FR-4.10, FR-4.11: order, items, history, and payment were written.
     const { rows: order } = await db.query(
       'SELECT user_id, total::text AS total, ship_line1 FROM orders WHERE id = $1',
       [orderId],
@@ -99,13 +99,13 @@ describe('POST /checkout/confirm (CHK-EXT-05)', () => {
       cartId,
     ]);
     expect(session[0]).toEqual({ step: 'CONFIRMED', payment_token: null });
-    // FR-4.9: the confirmation email was queued.
+    // FR-4.16: the confirmation email was queued.
     expect(notifier.orderConfirmed).toHaveBeenCalledWith(
       expect.objectContaining({ to: 'guest@example.com', orderId, total: '15.78' }),
     );
   });
 
-  it("places a registered user's order and adds it to their history (TC-ACC-018, FR-1.15)", async () => {
+  it("places a registered user's order and adds it to their history (FR-1.19, FR-1.20; TC-ACC-031)", async () => {
     const productId = await seedProduct(db);
     await seedUserCart(db, 'user-confirm', [{ productId, quantity: 1 }]);
     const { app } = buildApp(db);
@@ -121,7 +121,7 @@ describe('POST /checkout/confirm (CHK-EXT-05)', () => {
     expect(history.body.orders).toEqual([expect.objectContaining({ orderId: res.body.orderId, status: 'PLACED' })]);
   });
 
-  it('returns 409 before the order has been reviewed (FR-4.1)', async () => {
+  it('returns 409 before the order has been reviewed (FR-4.1, ICD §4.2)', async () => {
     const productId = await seedProduct(db);
     const { token } = await seedGuestCart(db, [{ productId, quantity: 1 }]);
     const { app } = buildApp(db);
@@ -133,7 +133,7 @@ describe('POST /checkout/confirm (CHK-EXT-05)', () => {
     expect(res.body.error.details).toEqual({ requiredStep: 'REVIEW' });
   });
 
-  it('returns 409 SUMMARY_STALE if the cart changed after review (FR-4.7)', async () => {
+  it('returns 409 SUMMARY_STALE if the cart changed after review (FR-4.9, ICD §4.2)', async () => {
     const { app, headers, cartId, productId, summary } = await reviewedGuest();
     await db.query('UPDATE cart_items SET quantity = 1 WHERE cart_id = $1', [cartId]);
 
@@ -154,7 +154,7 @@ describe('POST /checkout/confirm (CHK-EXT-05)', () => {
     await expectNothingChanged(cartId, productId, 10);
   });
 
-  it('refuses the whole order when stock ran out after review (TC-CHK-012, FR-4.12)', async () => {
+  it('refuses the whole order when stock ran out after review (FR-4.13, ICD §5.5; TC-CHK-019, TC-CHK-020)', async () => {
     const { app, headers, cartId, productId, summary, notifier } = await reviewedGuest({ inventory: 10 });
     await db.query('UPDATE products SET inventory_count = 1 WHERE id = $1', [productId]);
 
@@ -171,7 +171,7 @@ describe('POST /checkout/confirm (CHK-EXT-05)', () => {
     ['tok_decline_expired', 'CARD_EXPIRED'],
     ['tok_decline_do_not_honor', 'DO_NOT_HONOR'],
     ['tok_decline_other', 'OTHER'],
-  ])('rolls everything back when the card is declined: %s (TC-INT-002, FR-4.6)', async (paymentToken, category) => {
+  ])('rolls everything back when the card is declined: %s (FR-4.7, ICD §5.6.3; TC-INT-002)', async (paymentToken, category) => {
     const { app, headers, cartId, productId, summary, paymentGateway } = await reviewedGuest({ paymentToken });
 
     const res = await confirm(app, headers, summary.summaryVersion);
@@ -188,7 +188,7 @@ describe('POST /checkout/confirm (CHK-EXT-05)', () => {
     expect(paymentGateway.voided).toEqual([]);
   });
 
-  it('rolls back and releases the authorization when the gateway times out (TC-INT-002, ICD §4.3)', async () => {
+  it('rolls back and voids the authorization when the gateway times out (ICD §5.6.3; TC-INT-002)', async () => {
     const { app, headers, cartId, productId, summary, paymentGateway } = await reviewedGuest({ paymentToken: 'tok_timeout' });
 
     const res = await confirm(app, headers, summary.summaryVersion);
@@ -224,7 +224,7 @@ describe('POST /checkout/confirm (CHK-EXT-05)', () => {
     expect(res.status).toBe(201);
   });
 
-  it('still places the order if the email cannot be queued (TC-INT-004)', async () => {
+  it('still places the order if the email cannot be queued (FR-4.16, ICD §5.8; TC-INT-004)', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const { app, headers, summary, notifier } = await reviewedGuest();
     notifier.orderConfirmed.mockImplementation(() => {

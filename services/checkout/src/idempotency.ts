@@ -6,9 +6,13 @@ import type { Db } from '@ecommerce/shared';
 import type { Identity } from './identity.ts';
 import { identityKey } from './identity.ts';
 
-// ICD §9.6: confirmOrder is idempotent per Idempotency-Key for 24 hours. A
-// retry with the same key, body, and caller gets the original 201 response
-// back instead of placing a second order or charging twice (TC-REL-002).
+// Replay and double-submission protection (ICD v1.2 §9.6, §8.1).
+// CHK-EXT-05 requires an Idempotency-Key. The first request with a key is
+// processed and its response stored with a hash of the request body and the
+// caller identity. A repeat within 24 hours with the same body and identity
+// returns the stored response; a repeat with a different body or identity
+// returns 409 IDEMPOTENCY_KEY_REUSED. A client that loses the response to a
+// successful confirmation can therefore retry safely (TC-REL-002).
 
 /** Hashes of who sent the request and what it said. */
 export interface RequestFingerprint {
@@ -40,7 +44,7 @@ export async function findStoredResponse<T>(db: Db, key: string, fp: RequestFing
   return row.response;
 }
 
-/** Saves the response in the same transaction as the order it describes. */
+/** §4.3 step 3: records the idempotency result inside the order transaction. */
 export async function storeResponse(
   tx: Db,
   key: string,

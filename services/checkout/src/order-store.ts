@@ -4,13 +4,22 @@ import type { PaymentMethodDetails } from './integrations/payment-gateway.ts';
 import type { Totals } from './money.ts';
 import type { Address } from './validation.ts';
 
-// Persistence for orders, their line items, status history, and payments
-// (ICD Tables 6-2 to 6-6).
+// Persistence for orders, order items, status history, and payments
+// (ICD v1.2 §5.2; Tables 6-2 to 6-6).
+// ICD v1.2 gaps (§5.2), still the ICD v1.0 layout:
+//  - The tables are in the public schema, reached with the PG* variables;
+//    v1.2 puts them in a "checkout" schema reached with CHECKOUT_DB_URL.
+//  - The address snapshot is columns on orders (ship_*); v1.2 uses an
+//    order_shipping_addresses table referenced by orders.shipping_address_id.
+//  - Some columns are named differently: order_items.name (v1.2:
+//    product_name), payments.brand/last4 (v1.2: card_brand/card_last4), and
+//    orders.status_updated_at (v1.2: updated_at). order_status_history has
+//    only status (v1.2: from_status, to_status, reason).
 
 export type OrderStatus = 'PLACED' | 'PROCESSING' | 'SHIPPED' | 'DELIVERED' | 'CANCELLED';
 export const ORDER_STATUSES: readonly OrderStatus[] = ['PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED'];
 
-/** OpenAPI LineItem. */
+/** Table 6-2 items[]: productId, name, quantity, unitPrice, lineTotal. */
 export interface LineItem {
   productId: string;
   name: string;
@@ -19,7 +28,11 @@ export interface LineItem {
   lineTotal: string;
 }
 
-/** OpenAPI PaymentDisplay: masked display fields plus the payment's status. */
+/**
+ * Table 6-2 payment: method, brand, last4, and status (Table 6-5). ICD v1.2
+ * gap: Table 6-5 allows only AUTHORIZED and VOIDED (no capture in this
+ * release); CAPTURED is still accepted here from ICD v1.0.
+ */
 export interface PaymentDisplay {
   method: string;
   brand?: string;
@@ -27,7 +40,7 @@ export interface PaymentDisplay {
   status: 'AUTHORIZED' | 'CAPTURED' | 'VOIDED';
 }
 
-/** OpenAPI OrderBase. */
+/** Table 6-2 (Order Representation): the fields CHK-EXT-05 and CHK-EXT-07 share. */
 export interface OrderBase extends Totals {
   orderId: string;
   status: OrderStatus;
@@ -37,12 +50,12 @@ export interface OrderBase extends Totals {
   payment: PaymentDisplay;
 }
 
-/** OpenAPI OrderDetail. */
+/** Table 6-2 as returned by CHK-EXT-07, adding statusHistory. */
 export interface OrderDetail extends OrderBase {
   statusHistory: { status: OrderStatus; changedAt: string }[];
 }
 
-/** OpenAPI OrderListItem. */
+/** The Table 6-2 summary subset returned by CHK-EXT-06. */
 export interface OrderListItem {
   orderId: string;
   status: OrderStatus;
@@ -53,8 +66,10 @@ export interface OrderListItem {
 }
 
 /**
- * FR-4.8, TC-DB-004: writes the order with its immutable price and address
- * snapshots, its line items, and its first status-history entry. Returns the
+ * §4.3 step 3, FR-4.10, FR-4.11: inserts the order (status PLACED, Table 6-3)
+ * with its address snapshot, its order items (Table 6-4), and its first
+ * status-history entry. Each item's name and unit price are copied from the
+ * cart line and are immutable afterwards (SRS §3.4, TC-DB-004). Returns the
  * order's creation time.
  */
 export async function insertOrder(
@@ -100,7 +115,7 @@ export async function insertOrder(
     ],
   );
 
-  // FR-4.10: the status history starts at PLACED.
+  // FR-4.14: the status history (backing CHK-EXT-07 statusHistory) starts at PLACED.
   await tx.query(`INSERT INTO order_status_history (order_id, status, changed_at) VALUES ($1, 'PLACED', $2)`, [
     order.orderId,
     createdAt,
@@ -108,7 +123,11 @@ export async function insertOrder(
   return createdAt;
 }
 
-/** FR-4.6: records the authorized payment. Masked display fields only (TC-SEC-004). */
+/**
+ * §4.3 step 3, Table 6-5: inserts the Payment row with status AUTHORIZED.
+ * Display attributes only: no card number, CVV, or payment token is stored
+ * (§9.2, TC-SEC-004).
+ */
 export async function insertPayment(
   tx: Db,
   payment: { orderId: string; gatewayReference: string; method: PaymentMethodDetails; amount: string; currency: string },
@@ -126,9 +145,9 @@ export async function insertPayment(
 }
 
 /**
- * FR-1.16: one order with its items, payment, and status history, or null if
- * there's no order `orderId` owned by `userId`. The two cases are deliberately
- * indistinguishable to the caller (ICD §9.3).
+ * CHK-EXT-07, FR-1.21: one order with its items, payment, and status history,
+ * or null if there's no order `orderId` owned by `userId`. §9.3: the two cases
+ * are deliberately indistinguishable to the caller.
  */
 export async function loadOrderDetail(db: Db, orderId: string, userId: string): Promise<OrderDetail | null> {
   const { rows } = await db.query(
@@ -182,7 +201,7 @@ export async function loadOrderDetail(db: Db, orderId: string, userId: string): 
   };
 }
 
-/** FR-4.10, FR-4.11: the order's current status, or null under the same rule as loadOrderDetail. */
+/** CHK-EXT-08, FR-4.14, FR-4.15: the order's current status, or null under the same §9.3 rule. */
 export async function loadOrderStatus(
   db: Db,
   orderId: string,
@@ -198,8 +217,8 @@ export async function loadOrderStatus(
 }
 
 /**
- * FR-1.15: a page of the user's own orders, newest first. Guest orders have no
- * user_id, so they can never appear here.
+ * CHK-EXT-06, FR-1.20: a page of the user's own orders, newest first. Guest
+ * orders have a null user_id, so they never appear here (§9.3).
  */
 export async function listOrders(
   db: Db,
@@ -253,7 +272,7 @@ interface PaymentRow {
   status: PaymentDisplay['status'];
 }
 
-/** Omits brand/last4 when the method has none (e.g. a digital wallet). */
+/** Table 6-2 payment; omits brand/last4 when the method has none (e.g. a digital wallet). */
 export function toPaymentDisplay(row: PaymentRow): PaymentDisplay {
   return {
     method: row.method,

@@ -1,4 +1,4 @@
-/** A payment method code from PAYMENT_METHODS_ENABLED (OpenAPI PaymentMethodCode). */
+/** A payment method code from PAYMENT_METHODS_ENABLED (ICD v1.2 CHK-EXT-02, Table 6-5 method). */
 export type PaymentMethodCode = 'CARD' | 'DIGITAL_WALLET';
 
 /** Every payment method this service knows how to offer, with its display name. */
@@ -9,19 +9,19 @@ export const PAYMENT_METHOD_NAMES: Readonly<Record<PaymentMethodCode, string>> =
 
 /** Business rules and limits, read once at startup (see configFromEnv). */
 export interface CheckoutConfig {
-  /** How long a checkout session lives after its last completed step (ICD §4.2). */
+  /** CHECKOUT_SESSION_TTL_SECONDS: session lifetime after its most recent successful step (§4.2). */
   sessionTtlSeconds: number;
-  /** FR-4.5: the payment methods customers may choose, in display order. */
+  /** PAYMENT_METHODS_ENABLED (FR-4.5, CHK-EXT-02): the methods offered, in display order. */
   paymentMethodsEnabled: PaymentMethodCode[];
-  /** FR-4.7: sales tax as a decimal fraction of the subtotal, e.g. "0.08". */
+  /** Table 6-7 tax rule (out of ICD scope): a fraction of the subtotal, e.g. "0.08". */
   taxRate: string;
-  /** FR-4.7: flat shipping fee per order, e.g. "5.00". */
+  /** Table 6-7 shipping rule (out of ICD scope): a flat fee per order, e.g. "5.00". */
   shippingFee: string;
-  /** ICD §5.1.1: the store's base currency (ISO 4217). */
+  /** §5.1.1: the store's base currency (ISO 4217). */
   currency: string;
-  /** How long to wait for the Payment Gateway before answering 504. */
+  /** PAYMENT_GATEWAY_TIMEOUT_MS (§5.6.2, default 10,000): per gateway call; then 504. */
   paymentGatewayTimeoutMs: number;
-  /** How long to wait for the address-validation service before marking UNVERIFIED. */
+  /** ICD v1.0 only: address-validation timeout. v1.2 withdrew that service (§5.7). */
   addressValidationTimeoutMs: number;
 }
 
