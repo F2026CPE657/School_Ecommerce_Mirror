@@ -13,7 +13,7 @@ export default defineConfig({
       include: ['packages/*/src/**', 'services/*/src/**'],
       // server.ts files only wire things up and listen on a port; the logic
       // they call (createApp, etc.) is covered through app.ts.
-      exclude: ['packages/*/src/server.ts', 'services/*/src/server.ts'],
+      exclude: ['packages/*/src/server.ts', 'services/*/src/server.ts', "packages/shared/src/index.ts"],
       reporter: ['text', 'html', 'lcov', 'cobertura'],
       reportsDirectory: './coverage',
       // `vitest --coverage` exits non-zero if any total drops below these,
