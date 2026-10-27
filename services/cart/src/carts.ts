@@ -3,9 +3,10 @@ import { createHash, randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 
-import { ApiError, bearerToken, verifyToken } from '@ecommerce/shared';
+import { ApiError, bearerToken } from '@ecommerce/shared';
 import type { Db } from '@ecommerce/shared';
 
+import { verifyAccessToken } from './auth.ts';
 import type { AuthConfig } from './auth.ts';
 import type { ProductCatalog } from './catalog.ts';
 
@@ -57,7 +58,7 @@ export const ITEM_COLUMNS = `id, product_id AS "productId", name, quantity,
  */
 export function identify(req: Request, auth: AuthConfig): Identity {
   const token = bearerToken(req);
-  if (token !== undefined) return { kind: 'user', userId: verifyToken(token, auth.jwtSecret) };
+  if (token !== undefined) return { kind: 'user', userId: verifyAccessToken(token, auth) };
   const sessionToken = req.get(SESSION_TOKEN_HEADER);
   if (sessionToken) return { kind: 'guest', sessionToken };
   return { kind: 'anonymous' };

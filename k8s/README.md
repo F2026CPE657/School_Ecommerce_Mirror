@@ -68,17 +68,16 @@ No passwords or keys are committed. The first time `up.sh` or `up-ghcr.sh` runs 
 | Secret | Keys | Used by |
 |---|---|---|
 | `database-credentials` | `PGPASSWORD` | Postgres (it sets the password on its first boot) and every service |
-| `app-secrets` | `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY` | auth signs access tokens (RS256); checkout verifies them with the public key. Only auth gets the private key. |
-| | `JWT_SECRET` | cart (HS256 access tokens) |
+| `app-secrets` | `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY` | auth signs access tokens (RS256); cart and checkout verify them with the public key. Only auth gets the private key. |
 | | `SERVICE_JWT_SECRET` | cart and product-search (service-to-service tokens on `/internal/*`) |
 
 They live only in the cluster, so `down.sh` deletes them, and the next `up.sh` makes new ones. Nobody needs to know the values. To see one anyway:
 
 ```sh
-kubectl get secret app-secrets -n ecommerce -o jsonpath='{.data.JWT_SECRET}' | base64 -d
+kubectl get secret app-secrets -n ecommerce -o jsonpath='{.data.SERVICE_JWT_SECRET}' | base64 -d
 ```
 
-**Choosing the values:** any of `PGPASSWORD`, `JWT_PRIVATE_KEY` + `JWT_PUBLIC_KEY` (both or neither), `JWT_SECRET`, or `SERVICE_JWT_SECRET` set in your shell when the Secret is created is used instead of a random value.
+**Choosing the values:** any of `PGPASSWORD`, `JWT_PRIVATE_KEY` + `JWT_PUBLIC_KEY` (both or neither), or `SERVICE_JWT_SECRET` set in your shell when the Secret is created is used instead of a random value.
 
 **Replacing them:** the database password is only applied when Postgres first starts on an empty volume, so the simplest way to rotate everything is `bash k8s/down.sh && bash k8s/up.sh`. To replace only `app-secrets` without losing data:
 

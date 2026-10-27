@@ -28,14 +28,15 @@ spec:
             - configMapRef: { name: database-config }
             - secretRef: { name: database-credentials }
           # Where product-search is (its Service name), plus, from the
-          # app-secrets Secret (ensure_secrets in lib.sh), the HS256 secret for
-          # access tokens and the one for service-to-service tokens.
+          # app-secrets Secret (ensure_secrets in lib.sh), the Auth Service's
+          # public key, so it accepts auth's RS256 access tokens, and the
+          # secret for service-to-service tokens.
           env:
             - name: PRODUCT_SEARCH_URL
               value: http://product-search:3000
-            - name: JWT_SECRET
+            - name: JWT_PUBLIC_KEY
               valueFrom:
-                secretKeyRef: { name: app-secrets, key: JWT_SECRET }
+                secretKeyRef: { name: app-secrets, key: JWT_PUBLIC_KEY }
             - name: SERVICE_JWT_SECRET
               valueFrom:
                 secretKeyRef: { name: app-secrets, key: SERVICE_JWT_SECRET }

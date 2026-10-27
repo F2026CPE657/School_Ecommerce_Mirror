@@ -70,7 +70,7 @@ require_cluster() {
 # random and live only in the cluster, so down.sh deletes them with it.
 #   database-credentials  PGPASSWORD (Postgres sets it on its first boot)
 #   app-secrets           JWT_PRIVATE_KEY + JWT_PUBLIC_KEY (the Auth Service's
-#                         RS256 signing pair), JWT_SECRET, SERVICE_JWT_SECRET
+#                         RS256 signing pair), SERVICE_JWT_SECRET
 # Any of these that is set in the environment is used instead of a random one
 # (both JWT keys or neither). An existing Secret is left alone, since
 # replacing PGPASSWORD wouldn't change the password Postgres already has.
@@ -94,7 +94,6 @@ ensure_secrets() {
     create_secret app-secrets \
       JWT_PRIVATE_KEY "$private_key" \
       JWT_PUBLIC_KEY "$public_key" \
-      JWT_SECRET "${JWT_SECRET:-$(openssl rand -hex 32)}" \
       SERVICE_JWT_SECRET "${SERVICE_JWT_SECRET:-$(openssl rand -hex 32)}"
   fi
 }
