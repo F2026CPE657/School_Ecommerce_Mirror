@@ -121,6 +121,12 @@ services:
       context: ..
       args:
         SERVICE: checkout
+    environment:
+      <<: *integration-env
+      # AUTH-INT-01 (saved addresses).
+      AUTH_URL: http://auth:3000
+      # Dev-only; the same secret as cart, so one access token works for both.
+      JWT_SECRET: dev-jwt-secret
 
 volumes:
   ecommerce-node-modules:

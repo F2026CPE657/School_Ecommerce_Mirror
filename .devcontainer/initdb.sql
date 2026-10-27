@@ -90,6 +90,115 @@ CREATE TABLE IF NOT EXISTS cart_items (
     UNIQUE (cart_id, product_id)
 );
 
+-- Checkout/Order Service (Checkout/Order Service ICD v1.2 §5.2). The cart
+-- and products tables above are written by Checkout only inside the
+-- order-placement transaction (§4.3): CART-INT-02 clears the cart (§5.3) and
+-- inventory is decremented (§5.5).
+-- ICD v1.2 gaps: v1.2 puts these tables in a "checkout" schema (via
+-- CHECKOUT_DB_URL) and stores address snapshots in an order_shipping_addresses
+-- table. Some column names differ too; see services/checkout/src/order-store.ts.
+
+-- §4.2, Table 6-1 (FR-4.1): one checkout session per cart. Re-submitting an
+-- earlier step clears the columns of the later ones.
+CREATE TABLE IF NOT EXISTS checkout_sessions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    cart_id UUID NOT NULL UNIQUE REFERENCES carts (id) ON DELETE CASCADE,
+    -- The access token's `sub`; NULL for a guest checkout.
+    user_id TEXT,
+    step TEXT NOT NULL CHECK (step IN ('ADDRESS_COMPLETE', 'PAYMENT_COMPLETE', 'REVIEWED', 'CONFIRMED', 'EXPIRED')),
+    shipping_address JSONB NOT NULL,
+    address_validation TEXT NOT NULL CHECK (address_validation IN ('VERIFIED', 'NORMALIZED', 'UNVERIFIED')),
+    contact_email TEXT,
+    -- Display attributes only (method, brand, last4, expiry); never card data.
+    -- ICD v1.2 gap: Table 6-1 excludes the expiry date.
+    payment_method JSONB,
+    -- The gateway's opaque single-use token (§9.2); cleared on confirmation.
+    payment_token TEXT,
+    summary_version TEXT,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Table 6-3 (FR-4.10, FR-4.11): one row per placed order. Totals and the
+-- shipping address are snapshots taken at confirmation and never change.
+CREATE TABLE IF NOT EXISTS orders (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    -- The access token's `sub`; NULL for a guest order (FR-3.7), which never
+    -- appears in order history (FR-1.20, §9.3).
+    user_id TEXT,
+    -- One order per cart (FR-3.10, §9.6).
+    cart_id UUID NOT NULL UNIQUE,
+    contact_email TEXT,
+    status TEXT NOT NULL DEFAULT 'PLACED' CHECK (status IN ('PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED')),
+    subtotal DECIMAL(10, 2) NOT NULL CHECK (subtotal >= 0),
+    tax DECIMAL(10, 2) NOT NULL CHECK (tax >= 0),
+    shipping_fee DECIMAL(10, 2) NOT NULL CHECK (shipping_fee >= 0),
+    total DECIMAL(10, 2) NOT NULL CHECK (total >= 0),
+    currency CHAR(3) NOT NULL,
+    ship_line1 TEXT NOT NULL,
+    ship_line2 TEXT,
+    ship_city TEXT NOT NULL,
+    ship_region TEXT NOT NULL,
+    ship_postal_code TEXT NOT NULL,
+    ship_country CHAR(2) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    status_updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS orders_user_created_idx ON orders (user_id, created_at DESC);
+
+-- Table 6-4: product_id is a logical reference, with no foreign key (SDD §3.3).
+-- The line keeps the name and price it was ordered at (SRS §3.4, TC-DB-004).
+CREATE TABLE IF NOT EXISTS order_items (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    order_id UUID NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    product_id UUID NOT NULL,
+    name TEXT NOT NULL,
+    quantity INTEGER NOT NULL CHECK (quantity >= 1),
+    unit_price DECIMAL(10, 2) NOT NULL CHECK (unit_price >= 0),
+    line_total DECIMAL(10, 2) NOT NULL CHECK (line_total >= 0),
+    UNIQUE (order_id, position)
+);
+
+-- §5.2 (FR-4.14): append-only audit of every status an order has been in.
+CREATE TABLE IF NOT EXISTS order_status_history (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    order_id UUID NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED')),
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS order_status_history_order_idx ON order_status_history (order_id, changed_at);
+
+-- Table 6-5: the payment authorized for an order. Display fields only; no card
+-- number, CVV, or payment token is ever stored (§9.2).
+-- ICD v1.2 gap: v1.2 allows only AUTHORIZED and VOIDED (no capture).
+CREATE TABLE IF NOT EXISTS payments (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    order_id UUID NOT NULL UNIQUE REFERENCES orders (id) ON DELETE CASCADE,
+    gateway_reference TEXT NOT NULL,
+    method TEXT NOT NULL,
+    brand TEXT,
+    last4 CHAR(4),
+    expiry_month INTEGER,
+    expiry_year INTEGER,
+    status TEXT NOT NULL CHECK (status IN ('AUTHORIZED', 'CAPTURED', 'VOIDED')),
+    amount DECIMAL(10, 2) NOT NULL CHECK (amount >= 0),
+    currency CHAR(3) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- §9.6: CHK-EXT-05's Idempotency-Key, kept 24 hours. The identity and request
+-- body are stored as SHA-256 hashes; `response` is the original 201 body.
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    key UUID PRIMARY KEY,
+    identity_hash TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    order_id UUID NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
+    response JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Optional initial seed data
 INSERT INTO users (email, username) VALUES
     ('dev@example.com', 'Dev User');
