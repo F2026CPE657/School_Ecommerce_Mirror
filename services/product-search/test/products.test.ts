@@ -7,6 +7,10 @@ import { dbDown } from '@ecommerce/shared/testing';
 import { createApp } from '../src/app.ts';
 import { buildSearchSql, parseProductSearch } from '../src/products.ts';
 
+// Product search (GET /products) and its SQL building. Covers STP v1.1 §13.2
+// Product Search (TC-SRCH-001..003, 005..007, 009..011, 014, mostly partial)
+// plus partial TC-SEC-005 (docs/stp.md §13.2, §13.8).
+
 const BANANAS = {
   id: '00000000-0000-4000-b000-000000000001',
   sku: 'PRD-0001',
@@ -38,6 +42,9 @@ function queryCall(db: ReturnType<typeof catalogDb>, which: 'count' | 'page'): [
 }
 
 describe('GET /products', () => {
+  // STP TC-SRCH-009 (FR-2.6): Verify search and browse results are paginated
+  // with the page, pageSize, totalItems, and totalPages envelope (partial:
+  // browse results)
   it('returns a page of products with pagination metadata', async () => {
     const res = await request(createApp(catalogDb([BANANAS], 137))).get('/products');
 
@@ -45,6 +52,8 @@ describe('GET /products', () => {
     expect(res.body).toEqual({ items: [BANANAS], page: 1, pageSize: 20, totalItems: 137, totalPages: 7 });
   });
 
+  // STP TC-SRCH-009 (FR-2.6): Verify search results are paginated with the
+  // envelope (partial: empty search result)
   it('returns an empty page when nothing matches', async () => {
     const res = await request(createApp(catalogDb([]))).get('/products?query=xyzzy');
 
@@ -52,6 +61,12 @@ describe('GET /products', () => {
     expect(res.body).toEqual({ items: [], page: 1, pageSize: 20, totalItems: 0, totalPages: 0 });
   });
 
+  // STP TC-SRCH-010 (FR-2.7): Verify subsequent pages can be requested (partial:
+  // page 3 maps to the right LIMIT/OFFSET; overlap and past-the-end pages are
+  // not exercised)
+  //
+  // STP TC-SRCH-011 (FR-2.8): Verify pageSize from 1 to 100 is honored (partial:
+  // pageSize 10)
   it('turns page and pageSize into LIMIT and OFFSET', async () => {
     const db = catalogDb([BANANAS], 45);
     const res = await request(createApp(db)).get('/products?page=3&pageSize=10');
@@ -62,6 +77,8 @@ describe('GET /products', () => {
     expect(values).toEqual([10, 20]);
   });
 
+  // STP TC-SEC-005 (SRS §3.6.3): Verify parameterized queries mitigate SQL
+  // injection (partial: GET /products filters only)
   it('passes every filter to the database as a parameter, never in the SQL text', async () => {
     const db = catalogDb();
     await request(createApp(db)).get('/products').query({
@@ -77,6 +94,8 @@ describe('GET /products', () => {
     expect(values).toEqual(["milk'; DROP TABLE products; --", CATEGORY_ID, '1.00', '5.00', 'DairyPure', 20, 0]);
   });
 
+  // STP TC-SRCH-009 (FR-2.6): Verify the totalItems envelope (partial:
+  // totalItems is counted with the same filters as the page)
   it('runs the same filters for the count as for the page', async () => {
     const db = catalogDb();
     await request(createApp(db)).get('/products?brand=Oatly&priceMax=5.00');
@@ -85,6 +104,8 @@ describe('GET /products', () => {
     expect(queryCall(db, 'page')[1]).toEqual(['5.00', 'Oatly', 20, 0]);
   });
 
+  // Database failure surfaces as 500. Not an STP v1.1 test case (TC-INT-006
+  // expects 503 SERVICE_UNAVAILABLE).
   it('returns 500 when the database is unreachable', async () => {
     const res = await request(createApp(dbDown())).get('/products');
 
@@ -92,6 +113,14 @@ describe('GET /products', () => {
   });
 
   describe('validation', () => {
+    // STP TC-SRCH-007 (FR-2.4): Verify priceMin greater than priceMax, or a
+    // malformed category id, returns 400 VALIDATION_ERROR.
+    //
+    // STP TC-SRCH-011 (FR-2.8): Verify 0 or 101 pageSize returns 400
+    // VALIDATION_ERROR (partial: rejection clause only).
+    //
+    // The other rows (page, price format, repeated parameter) are not STP v1.1
+    // test cases.
     it.each([
       ['pageSize over 100', 'pageSize=101', 'pageSize'],
       ['pageSize under 1', 'pageSize=0', 'pageSize'],
@@ -114,12 +143,15 @@ describe('GET /products', () => {
       expect(db.query).not.toHaveBeenCalled();
     });
 
+    // STP TC-SRCH-011 (FR-2.8): Verify pageSize from 1 to 100 is honored
+    // (partial: pageSize 100 accepted)
     it('accepts page 1 and pageSize 100 (the bounds)', async () => {
       const res = await request(createApp(catalogDb())).get('/products?page=1&pageSize=100');
 
       expect(res.status).toBe(200);
     });
 
+    // Accepts an equal price range. Not an STP v1.1 test case.
     it('accepts priceMin equal to priceMax', async () => {
       const res = await request(createApp(catalogDb())).get('/products?priceMin=3.49&priceMax=3.49');
 
@@ -128,6 +160,8 @@ describe('GET /products', () => {
   });
 });
 
+// Query-parameter defaults and empty-value handling. Not an STP v1.1 test
+// case.
 describe('parseProductSearch', () => {
   it('defaults to page 1 of 20 with no filters', () => {
     expect(parseProductSearch({})).toEqual({ page: 1, pageSize: 20 });
@@ -139,10 +173,21 @@ describe('parseProductSearch', () => {
 });
 
 describe('buildSearchSql', () => {
+  // STP TC-SRCH-014 (FR-2.10): Verify name_asc is the default sort without
+  // query (partial: this clause only, at the SQL level)
   it('has no WHERE clause and sorts by name when there are no filters', () => {
     expect(buildSearchSql({ page: 1, pageSize: 20 })).toEqual({ where: '', orderBy: 'p.name, p.id', values: [] });
   });
 
+  // STP TC-SRCH-001 (FR-2.1): Verify text search matches product names and
+  // descriptions (partial: generated SQL only; guest/registered not exercised)
+  //
+  // STP TC-SRCH-002 / TC-SRCH-003 (FR-2.2): Verify fuzzy matching for misspelled
+  // and partial terms (partial: trigram word-similarity matching is used;
+  // actual results are not checked)
+  //
+  // STP TC-SRCH-014 (FR-2.10): Verify relevance is the default sort when query
+  // is present (partial: this clause only)
   it('fuzzy-matches the query against name and description, best match first', () => {
     const { where, orderBy, values } = buildSearchSql({ query: 'banana', page: 1, pageSize: 20 });
 
@@ -151,6 +196,9 @@ describe('buildSearchSql', () => {
     expect(values).toEqual(['banana']);
   });
 
+  // STP TC-SRCH-005 (FR-2.3): Verify filtering by a parent category also
+  // returns products in its descendant categories (partial: recursive category
+  // SQL is generated; results are not checked)
   it('includes descendant categories', () => {
     const { where } = buildSearchSql({ category: CATEGORY_ID, page: 1, pageSize: 20 });
 
@@ -158,6 +206,9 @@ describe('buildSearchSql', () => {
     expect(where).toContain('c.parent_category_id = tree.id');
   });
 
+  // STP TC-SRCH-006 (FR-2.4): Verify category, price range, and brand filters
+  // are combined with logical AND (partial: price range and brand only, at the
+  // SQL level)
   it('combines filters with AND, and matches brand case-insensitively', () => {
     const { where } = buildSearchSql({ priceMin: '1.00', priceMax: '5.00', brand: 'oatly', page: 1, pageSize: 20 });
 

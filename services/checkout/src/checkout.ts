@@ -1,3 +1,11 @@
+// The checkout wizard routes (address, payment, summary, confirm).
+// Implements SRS v1.2 (docs/srs.md) FR-4.1 to FR-4.13 and FR-4.16 (partial),
+// FR-3.7 to FR-3.11 (guest checkout, cart conversion; FR-3.9 partial), and
+// FR-1.19 (orders recorded against the user). FR-4.7 deviates: see confirm.
+// "ICD", bare § references, and table numbers in this file mean the
+// Checkout/Order Service ICD v1.2 (docs/icd/checkout-order-service.md);
+// TC numbers are STP v1.1 (docs/stp.md).
+
 import { createHash, randomUUID } from 'node:crypto';
 
 import { Router } from 'express';
@@ -80,7 +88,7 @@ interface CheckoutSummary extends Totals {
  * needs a completed address step, the summary needs a completed payment
  * step, and confirmation needs a summary issued for the current state. An
  * out-of-order call returns 409 CHECKOUT_STEP_OUT_OF_ORDER with
- * details.requiredStep (TC-CHK-001, TC-CHK-002).
+ * details.requiredStep (TC-CHK-002).
  */
 export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependencies): Router {
   const { config, tokens, paymentGateway, addressValidator, addressBook, notifier } = deps;
@@ -275,8 +283,9 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
 
   // ---------------------------------------------------------------------------
   // CHK-EXT-05  POST /checkout/confirm — Confirm and Place Order
-  // Traces to: FR-1.19, FR-3.7, FR-3.8, FR-3.9, FR-3.10, FR-3.11, FR-4.7,
-  //   FR-4.8, FR-4.10, FR-4.11, FR-4.12, FR-4.13, FR-4.16 (ICD v1.2 §5.1, §4.3)
+  // Traces to: FR-1.19, FR-3.7, FR-3.8, FR-3.9 (partial), FR-3.10, FR-3.11,
+  //   FR-4.7 (deviates, see gaps), FR-4.8, FR-4.10, FR-4.11, FR-4.12, FR-4.13,
+  //   FR-4.16 (partial) (ICD v1.2 §5.1, §4.3)
   //
   // Places the order the customer has just reviewed. Checks the session is
   // REVIEWED and the summaryVersion still matches. Then, in one transaction:
@@ -292,8 +301,11 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
   // ICD v1.2 gaps, still following ICD v1.0:
   //  - §4.3 steps 1-2: v1.2 reads and re-validates the cart through
   //    CART-INT-01 (FR-3.9), then authorizes payment *before* the transaction
-  //    opens (FR-4.7), so no network call is made while row locks are held.
-  //    Here, authorization runs inside the transaction (see below).
+  //    opens (FR-4.7, SRS §3.4), so no network call is made while row locks
+  //    are held. Here, authorization runs inside the transaction (see below),
+  //    and availability (FR-3.9) is checked only by the inventory decrement.
+  //  - FR-4.16 (partial): only the confirmation email is sent; there are no
+  //    status-change emails.
   //  - §5.6.2: v1.2 sends the gateway a checkout attempt key (checkout
   //    session ID + Idempotency-Key). Here the order ID is sent.
   // ---------------------------------------------------------------------------
@@ -305,7 +317,7 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
 
     // §9.6: a repeat with the same Idempotency-Key, body, and identity within
     // 24 hours returns the original 201 with Idempotent-Replayed: true and does
-    // nothing else (TC-REL-002). A different body or identity is 409
+    // nothing else (TC-CHK-016). A different body or identity is 409
     // IDEMPOTENCY_KEY_REUSED.
     const stored = await findStoredResponse<OrderConfirmation>(db, idempotencyKey, fp);
     if (stored) {
@@ -354,7 +366,9 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
         // FR-4.13, §5.5: decrement inventory for every line, in ascending
         // productId order, never below zero. If any line is short, 409
         // INSUFFICIENT_INVENTORY lists the productIds and everything rolls back
-        // (TC-CHK-019, TC-CHK-020).
+        // (TC-CART-015, TC-CHK-019). This runs before authorization, so in the
+        // concurrent case of TC-CHK-020 the losing order is never authorized
+        // and there is nothing to void.
         const short = await decrementInventory(tx, lines);
         if (short.length > 0) {
           throw new ApiError(409, 'INSUFFICIENT_INVENTORY', 'Some items are no longer available in the requested quantity.', {
@@ -380,9 +394,11 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
         });
 
         // FR-4.7, §5.6: authorize the order total through the Payment
-        // Integration Adapter (TC-INT-001).
-        // ICD v1.2 gap (§4.3 step 2): v1.2 authorizes before the transaction
-        // opens; this call is made inside it, holding the row locks.
+        // Integration Adapter.
+        // Deviation: FR-4.7, SRS §3.4, and §4.3 step 2 require authorization
+        // before any order data is committed and before the transaction opens
+        // (TC-CHK-010, TC-DB-007); this call is made inside it, after the
+        // order insert, holding the row locks.
         authorizationRef = orderId;
         const { gatewayReference } = await paymentGateway.authorize(
           { paymentToken: session.paymentToken, amount: summary.total, currency: summary.currency, reference: orderId },
@@ -435,6 +451,7 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
         return { placed: confirmation, emailTo };
       });
     } catch (err) {
+      // FR-4.8: void the payment authorization if the order cannot be completed.
       // §4.3 step 4, §5.6.3: the transaction rolled back (no order, inventory
       // unchanged, cart and session intact for a retry), so void any
       // authorization. A failed void is only logged, since the gateway is a
@@ -452,9 +469,10 @@ export function createCheckoutRouter(db: TransactionalDb, deps: CheckoutDependen
       return;
     }
 
-    // FR-4.16, §4.3 step 5, §5.8: send ORDER_CONFIRMATION only after commit,
+    // FR-4.16 (confirmation email only), §4.3 step 5, §5.8: send
+    // ORDER_CONFIRMATION only after commit,
     // fire-and-forget, so no email goes out for a rolled-back order and an
-    // email outage never fails the order (TC-INT-004).
+    // email outage never fails the order (TC-CHK-024, TC-INT-004).
     if (outcome.emailTo) {
       try {
         notifier.orderConfirmed({
@@ -510,7 +528,8 @@ function buildSummary(
 }
 
 /**
- * CHK-EXT-05 201 Created. Location points at the new order for registered
+ * FR-4.12: the confirmation, including the order identifier, presented to the
+ * user. CHK-EXT-05 201 Created. Location points at the new order for registered
  * users only, since only they can view orders (§4.1). A replay carries
  * Idempotent-Replayed: true (§9.6).
  */

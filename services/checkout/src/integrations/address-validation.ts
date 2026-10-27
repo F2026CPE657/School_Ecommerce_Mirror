@@ -1,11 +1,14 @@
 import type { Address } from '../validation.ts';
 
-// ICD v1.2 gap: this whole module is from ICD v1.0. ICD v1.2 §5.7 withdrew
+// ICD v1.2 gap: this whole module is from ICD v1.0. Checkout ICD v1.2 §5.7
+// ("Withdrawn: Address Validation Service") withdrew
 // the external address-validation service: FR-4.3 now requires local format
 // (regular-expression) checks only, done in validation.ts. The
 // addressValidation field and ADDRESS_UNDELIVERABLE error are removed in
 // v1.2, and the STP address-validation test cases are retired. Delete this
 // module when the code is brought up to v1.2.
+// No SRS v1.2 functional requirement (docs/srs.md); FR-4.3's checks are in
+// validation.ts.
 
 export type AddressValidationResult = 'VERIFIED' | 'NORMALIZED' | 'UNVERIFIED';
 
@@ -38,7 +41,8 @@ export async function validateAddress(
 
 /**
  * ICD v1.0 stand-in validator for development and tests, following
- * test_data/23_test_inputs_checkout_address.csv:
+ * test_data/23_test_inputs_checkout_address.csv (on the test-data branch;
+ * not in this tree):
  *
  * - line1 containing "Unreachable": behaves like an outage.
  * - line1 containing "Undeliverable": rejected as undeliverable.

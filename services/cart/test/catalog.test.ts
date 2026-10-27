@@ -6,6 +6,9 @@ import { ApiError } from '@ecommerce/shared';
 import { httpProductCatalog } from '../src/catalog.ts';
 import { CHEDDAR, PRODUCT_ID } from './helpers.ts';
 
+// Cart's PCAT-INT-01 client to the Product Search Service. Covers STP v1.1
+// §13.5 TC-INT-009 (partial) (docs/stp.md §13.5).
+
 const SECRET = 'test-service-secret';
 
 function fetchAnswering(response: Response | Error) {
@@ -16,6 +19,7 @@ function fetchAnswering(response: Response | Error) {
 }
 
 describe('httpProductCatalog (PCAT-INT-01)', () => {
+  // Fetches the product via PCAT-INT-01. Not an STP v1.1 test case.
   it('fetches the product from the Product Search Service', async () => {
     const fetchFn = fetchAnswering(Response.json({ ...CHEDDAR, extra: 'ignored' }));
 
@@ -25,6 +29,7 @@ describe('httpProductCatalog (PCAT-INT-01)', () => {
     expect(fetchFn).toHaveBeenCalledWith(`http://search:3000/internal/products/${PRODUCT_ID}`, expect.anything());
   });
 
+  // Sends a service token signed with Cart's secret. Not an STP v1.1 test case.
   it("identifies itself with a service token signed with Cart's secret", async () => {
     const fetchFn = fetchAnswering(Response.json(CHEDDAR));
 
@@ -35,6 +40,7 @@ describe('httpProductCatalog (PCAT-INT-01)', () => {
     expect((jwt.verify(token, SECRET) as jwt.JwtPayload).sub).toBe('cart');
   });
 
+  // Sends no token when no secret is configured. Not an STP v1.1 test case.
   it('sends no token when no secret is configured', async () => {
     const fetchFn = fetchAnswering(Response.json(CHEDDAR));
 
@@ -44,12 +50,16 @@ describe('httpProductCatalog (PCAT-INT-01)', () => {
     expect(init.headers).toEqual({});
   });
 
+  // Maps a 404 to null. Not an STP v1.1 test case.
   it('returns null for a product that does not exist', async () => {
     const fetchFn = fetchAnswering(new Response('', { status: 404 }));
 
     expect(await httpProductCatalog('http://search:3000', SECRET, fetchFn).getProduct(PRODUCT_ID)).toBeNull();
   });
 
+  // STP TC-INT-009 (SRS §3.6.1): Verify that when the Product Search Service is
+  // unreachable, dependent requests return 502 DEPENDENCY_UNAVAILABLE (partial:
+  // client maps unreachable, 5xx, 401 and invalid responses to 502)
   it.each([
     ['is unreachable', new TypeError('fetch failed')],
     ['answers 500', new Response('', { status: 500 })],

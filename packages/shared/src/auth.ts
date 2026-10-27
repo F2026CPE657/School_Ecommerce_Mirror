@@ -3,6 +3,11 @@ import type { NextFunction, Request, Response } from 'express';
 
 import { ApiError } from './errors.ts';
 
+// Bearer-token parsing and HS256 service-to-service tokens shared by the
+// services. No SRS functional requirement (security, SRS §3.6.3 in
+// docs/srs.md). Note: v1.2 §3.6.3 has internal routes authenticated by a
+// shared internal API key (X-Internal-Key), not by JWTs.
+
 /** How long a service token signed by signServiceToken is valid. */
 export const SERVICE_TOKEN_TTL_SECONDS = 60;
 

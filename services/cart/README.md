@@ -8,7 +8,7 @@ Package `@ecommerce/cart`. Same shape as every service:
 - `test/` -- Vitest tests.
 
 ## Endpoints
-Per the Cart Service OpenAPI document / ICD v1.0. Every `/cart/*` request acts on one cart: a registered user's (`Authorization: Bearer <access token>`) or a guest's (`X-Cart-Session-Token: <token>`). With neither header, the first request that needs a cart creates a guest cart and returns its token in the `X-Cart-Session-Token` response header; the client must send it from then on. An unknown, expired (30 days unused), or converted guest token gets a new cart and token the same way.
+Per the [Cart Service ICD v1.2](../../docs/icd/cart-service.md) (§5.1, §5.4), except as noted below. Every `/cart/*` request acts on one cart: a registered user's (`Authorization: Bearer <access token>`) or a guest's (`X-Cart-Session-Token: <token>`). With neither header, the first request that needs a cart creates a guest cart and returns its token in the `X-Cart-Session-Token` response header; the client must send it from then on. An unknown, expired (30 days unused), or converted guest token gets a new cart and token the same way.
 
 | Method & path | ICD | Code |
 |---|---|---|
@@ -20,6 +20,8 @@ Per the Cart Service OpenAPI document / ICD v1.0. Every `/cart/*` request acts o
 | `POST /internal/carts/{cartId}/clear` | CART-INT-02 | `src/internal.ts` |
 
 `/internal/*` requires a service token (`sub: "checkout"`), and the gateway must never route it. Adding or adjusting an item checks the product and its stock through the Product Search Service's PCAT-INT-01 (`src/catalog.ts`); if that service is unreachable the request gets `502 DEPENDENCY_UNAVAILABLE`.
+
+Differences from Cart ICD v1.2: CART-INT-01 is `GET /internal/carts/current`, resolved from the customer's forwarded credential, and CART-INT-02 is a direct write inside Checkout's order-placement transaction with no HTTP route (§5.4); internal routes use an `X-Internal-Key` header rather than a service JWT (§9.4); a nonexistent item returns `404 ITEM_NOT_FOUND` where the ICD requires the same `403 FORBIDDEN` as another cart's item (§9.2); and the guest-cart merge at login (§4.1, FR-3.12) is not implemented.
 
 The tables are `carts` and `cart_items` in `.devcontainer/initdb.sql`.
 

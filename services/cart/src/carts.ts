@@ -1,3 +1,8 @@
+// Customer-facing cart routes (ICD CART-EXT-01..04) and cart lookup helpers.
+// Implements SRS v1.2 FR-3.1–FR-3.6 (add, remove, adjust, live pricing,
+// persistent user carts, guest session carts); docs/srs.md.
+// FR-3.12 (merge a guest cart at login) is not implemented.
+
 import { createHash, randomBytes } from 'node:crypto';
 
 import { Router } from 'express';
@@ -11,7 +16,7 @@ import type { ProductCatalog } from './catalog.ts';
 
 export type CartStatus = 'ACTIVE' | 'CONVERTED' | 'EXPIRED';
 
-/** A line item as clients see it (OpenAPI CartItem). */
+/** A line item as clients see it (Cart ICD Table 6-2, CART-EXT-01). */
 export interface CartItem {
   id: string;
   productId: string;
@@ -23,7 +28,7 @@ export interface CartItem {
   lineTotal: string;
 }
 
-/** GET /cart's response body (OpenAPI CartResponse). */
+/** GET /cart's response body (Cart ICD Table 6-1, CART-EXT-01). */
 export interface CartResponse {
   cartId: string;
   status: CartStatus;
@@ -33,7 +38,7 @@ export interface CartResponse {
   itemCount: number;
 }
 
-/** Who the request is acting for (ICD §4). */
+/** Who the request is acting for (Cart ICD §4). */
 export type Identity =
   | { kind: 'user'; userId: string }
   | { kind: 'guest'; sessionToken: string }
@@ -54,6 +59,8 @@ export const ITEM_COLUMNS = `id, product_id AS "productId", name, quantity,
 /**
  * Resolves the request's identity. A bearer token wins over a session token;
  * throws 401 if the bearer token is malformed, expired, or wrongly signed.
+ * FR-3.5, FR-3.6: a cart belongs to the user's account or a guest's session
+ * token.
  */
 export function identify(req: Request, auth: AuthConfig): Identity {
   const token = bearerToken(req);
@@ -63,7 +70,13 @@ export function identify(req: Request, auth: AuthConfig): Identity {
   return { kind: 'anonymous' };
 }
 
-/** The ACTIVE cart for `identity`, or null if it has none. */
+/**
+ * The ACTIVE cart for `identity`, or null if it has none.
+ * FR-3.5: a user's cart is found by account, so it persists across sessions
+ * and devices.
+ * FR-3.6: a guest's temporary cart is found by session token and expires
+ * GUEST_CART_TTL after last use.
+ */
 export async function findCart(db: Db, identity: Identity): Promise<string | null> {
   if (identity.kind === 'user') {
     const { rows } = await db.query(
@@ -96,6 +109,8 @@ export async function findCart(db: Db, identity: Identity): Promise<string | nul
 /**
  * The ACTIVE cart for `identity`, created if it has none. A new guest cart
  * comes with a new session token, which is also set on `res`.
+ * FR-3.5: create the user's account-linked cart.
+ * FR-3.6: create a guest's temporary cart and issue its session token.
  */
 export async function findOrCreateCart(db: Db, identity: Identity, res: Response): Promise<string> {
   const existing = await findCart(db, identity);
@@ -131,7 +146,7 @@ export function hashSessionToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
-/** A cart's line items, oldest first. */
+/** A cart's line items, oldest first. FR-3.4: each with its line total. */
 export async function getItems(db: Db, cartId: string): Promise<CartItem[]> {
   const { rows } = await db.query(
     `SELECT ${ITEM_COLUMNS} FROM cart_items WHERE cart_id = $1 ORDER BY created_at, id`,
@@ -140,7 +155,7 @@ export async function getItems(db: Db, cartId: string): Promise<CartItem[]> {
   return rows as CartItem[];
 }
 
-/** Sum of the line totals, as a two-place decimal string. */
+/** Sum of the line totals, as a two-place decimal string. FR-3.4: cart total. */
 export function subtotal(items: { lineTotal: string }[]): string {
   // Integer cents, so there's no floating-point rounding.
   const cents = items.reduce((sum, item) => sum + toCents(item.lineTotal), 0);
@@ -164,7 +179,10 @@ async function findItem(db: Db, itemId: string): Promise<{ cartId: string; produ
   return item;
 }
 
-/** The item, if it belongs to `identity`'s cart: 404 if it doesn't exist, 403 if it's someone else's. */
+/**
+ * The item, if it belongs to `identity`'s cart: 404 if it doesn't exist, 403
+ * if it's someone else's. SRS §3.6.3: deny access to another user's cart.
+ */
 async function findOwnItem(db: Db, identity: Identity, itemId: string): Promise<{ productId: string }> {
   const item = await findItem(db, itemId);
   const cartId = await findCart(db, identity);
@@ -180,6 +198,8 @@ export function createCartRouter(db: Db, catalog: ProductCatalog, auth: AuthConf
 
   // Retrieve the current cart, creating an empty one if there's none
   // (CART-EXT-01).
+  // FR-3.4: return line-item totals and the cart subtotal.
+  // FR-3.5, FR-3.6: the user's persistent cart or the guest's session cart.
   router.get('/cart', async (req: Request, res: Response) => {
     const identity = identify(req, auth);
     const cartId = await findOrCreateCart(db, identity, res);
@@ -196,6 +216,10 @@ export function createCartRouter(db: Db, catalog: ProductCatalog, auth: AuthConf
 
   // Add a product, or add to its quantity if it's already in the cart
   // (CART-EXT-02).
+  // FR-3.1: add a product in a specified quantity.
+  // FR-3.3: an increase is capped at available inventory.
+  // FR-3.4: returns the line total (partial: not the new cart total; the
+  // client re-reads GET /cart).
   router.post('/cart/items', async (req: Request, res: Response) => {
     const identity = identify(req, auth);
     const { productId, quantity } = parseAddItem(req.body);
@@ -223,6 +247,8 @@ export function createCartRouter(db: Db, catalog: ProductCatalog, auth: AuthConf
 
   // Set an item's quantity (CART-EXT-03). Re-checks stock; keeps the price
   // snapshot.
+  // FR-3.3: increase or decrease a product's quantity, subject to inventory.
+  // FR-3.4: returns the line total (partial: not the new cart total).
   router.patch('/cart/items/:itemId', async (req: Request<{ itemId: string }>, res: Response) => {
     const identity = identify(req, auth);
     const quantity = parseQuantity(req.body);
@@ -244,6 +270,7 @@ export function createCartRouter(db: Db, catalog: ProductCatalog, auth: AuthConf
   });
 
   // Remove an item whatever its quantity (CART-EXT-04).
+  // FR-3.2: remove a product entirely from the cart.
   router.delete('/cart/items/:itemId', async (req: Request<{ itemId: string }>, res: Response) => {
     const identity = identify(req, auth);
     await findOwnItem(db, identity, req.params.itemId);
@@ -254,7 +281,7 @@ export function createCartRouter(db: Db, catalog: ProductCatalog, auth: AuthConf
   return router;
 }
 
-/** Validates POST /cart/items' body (OpenAPI AddItemRequest). */
+/** Validates POST /cart/items' body (Cart ICD CART-EXT-02 request body). */
 export function parseAddItem(body: unknown): { productId: string; quantity: number } {
   const productId = (body as { productId?: unknown } | undefined)?.productId;
   if (typeof productId !== 'string' || !UUID.test(productId)) {
@@ -263,7 +290,7 @@ export function parseAddItem(body: unknown): { productId: string; quantity: numb
   return { productId, quantity: parseQuantity(body) };
 }
 
-/** Validates a body's `quantity` (OpenAPI AddItemRequest, AdjustQuantityRequest). */
+/** Validates a body's `quantity` (Cart ICD CART-EXT-02, CART-EXT-03 request bodies). */
 export function parseQuantity(body: unknown): number {
   const quantity = (body as { quantity?: unknown } | undefined)?.quantity;
   if (typeof quantity !== 'number' || !Number.isSafeInteger(quantity) || quantity < 1) {

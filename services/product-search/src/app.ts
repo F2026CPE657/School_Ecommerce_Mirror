@@ -1,3 +1,8 @@
+// Product Search Service Express app: mounts the health check, the public
+// /products routes (products.ts) and the internal routes (internal.ts), which
+// cite the FRs they implement (SRS v1.2, docs/srs.md). No SRS functional
+// requirement here.
+
 import express from 'express';
 import type { Express } from 'express';
 
@@ -9,7 +14,8 @@ import { createProductsRouter } from './products.ts';
 
 export interface ProductSearchOptions {
   /**
-   * HS256 secret for service-to-service tokens (ICD §4.3, §4.4). Unset: every
+   * HS256 secret for service-to-service tokens (Product Search ICD §4.3, §4.4,
+   * which in v1.2 specify an X-Internal-Key header instead). Unset: every
    * /internal/* request is rejected.
    */
   serviceJwtSecret?: string;

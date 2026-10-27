@@ -1,3 +1,10 @@
+// Internal routes the Checkout/Order Service uses to turn a cart into an order
+// (CART-INT-01..02). Implements SRS v1.2 FR-3.10 (partial: supplies the cart
+// for conversion) and FR-3.11 (clear the converted cart); docs/srs.md.
+// Follows an older contract than Cart ICD v1.2 §5.4, where CART-INT-01 is
+// GET /internal/carts/current (X-Internal-Key plus forwarded credential) and
+// CART-INT-02 is a direct write with no HTTP route.
+
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 
@@ -11,14 +18,14 @@ import type { CartStatus } from './carts.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** A line item as the Checkout/Order Service sees it (OpenAPI InternalCartItem). */
+/** A line item as the Checkout/Order Service sees it (Cart ICD Table 6-2). */
 export interface InternalCartItem {
   productId: string;
   quantity: number;
   unitPriceSnapshot: string;
 }
 
-/** GET /internal/carts/{cartId}'s response body (OpenAPI InternalCartResponse). */
+/** GET /internal/carts/{cartId}'s response body (Cart ICD Table 6-1, CART-INT-01). */
 export interface InternalCartResponse {
   cartId: string;
   status: CartStatus;
@@ -27,7 +34,7 @@ export interface InternalCartResponse {
 }
 
 /**
- * The service-to-service routes (ICD §5.4, CART-INT-01..02). Not routed by the
+ * The service-to-service routes (Cart ICD §5.4, CART-INT-01..02). Not routed by the
  * API Gateway, and only the Checkout/Order Service's token is accepted.
  */
 export function createInternalRouter(db: Db, auth: AuthConfig): Router {
@@ -37,6 +44,8 @@ export function createInternalRouter(db: Db, auth: AuthConfig): Router {
 
   // Read a cart for order conversion, the first step of the checkout saga
   // (CART-INT-01).
+  // FR-3.10: supply the cart's items and price snapshots for conversion to an
+  // order (partial: the conversion itself is Checkout's).
   router.get('/internal/carts/:cartId', async (req: Request<{ cartId: string }>, res: Response) => {
     const { cartId } = req.params;
     const status = await cartStatus(db, cartId);
@@ -55,6 +64,9 @@ export function createInternalRouter(db: Db, auth: AuthConfig): Router {
   // Empty a cart and mark it CONVERTED, once payment is authorized
   // (CART-INT-02). One statement, so a cart is never left half-cleared; a
   // retry finds it already CONVERTED and gets a 409.
+  // FR-3.11: clear the originating cart and its line items after conversion.
+  // (SRS v1.2 §3.4 requires this in the order-placement transaction; Checkout
+  // does that with a direct write, so it doesn't call this route.)
   router.post('/internal/carts/:cartId/clear', async (req: Request<{ cartId: string }>, res: Response) => {
     const { cartId } = req.params;
     if (!UUID.test(cartId)) throw cartNotFound();

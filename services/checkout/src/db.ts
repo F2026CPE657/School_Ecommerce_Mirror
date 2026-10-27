@@ -1,3 +1,9 @@
+// Transaction helper and database-outage detection. No SRS functional
+// requirement; implements SRS v1.2 (docs/srs.md) §3.4 and §3.6.1
+// (all-or-nothing checkout transaction).
+// "ICD" and bare § references here are to the Checkout/Order Service ICD
+// v1.2 (docs/icd/checkout-order-service.md); TC numbers are STP v1.1.
+
 import type { Db } from '@ecommerce/shared';
 
 /** One pooled connection, checked out for the length of a transaction. */

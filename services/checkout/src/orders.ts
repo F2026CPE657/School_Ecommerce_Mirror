@@ -1,3 +1,11 @@
+// Order history and status routes. Implements SRS v1.2 (docs/srs.md)
+// FR-1.20, FR-1.21 (list and view past orders), FR-4.14 (partial: status is
+// reported, never updated), FR-4.15 (view order status), and §3.6.3 owner-only
+// access.
+// "ICD" and bare § and Table references here are to the Checkout/Order
+// Service ICD v1.2 (docs/icd/checkout-order-service.md); TC numbers are STP
+// v1.1. Each "Traces to" line mirrors that endpoint's ICD Traces To row.
+
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 
@@ -14,10 +22,11 @@ import { parseIntQuery, parseOrderId } from './validation.ts';
  * Order history and tracking, CHK-EXT-06 to CHK-EXT-08 (ICD v1.2 §5.1).
  *
  * §4.1: these need a bearer access token, because FR-1.20, FR-1.21, and
- * FR-4.15 grant them to registered users only; a guest cart token gets 401. A
- * guest sees their order only in the CHK-EXT-05 response and by email.
+ * FR-4.15 grant them to registered users only; a guest cart token gets 401
+ * (TC-SEC-007). A guest sees their order only in the CHK-EXT-05 response and
+ * by email.
  * §9.3: ownership is enforced by comparing orders.user_id with the token's
- * sub claim before any data is returned (TC-SEC-006, TC-SEC-007).
+ * sub claim before any data is returned (TC-SEC-006).
  */
 export function createOrdersRouter(db: Db, tokens: TokenConfig): Router {
   const router = Router();
@@ -68,6 +77,9 @@ export function createOrdersRouter(db: Db, tokens: TokenConfig): Router {
   // CHK-EXT-08  GET /orders/{orderId}/status — Retrieve Order Status
   // Traces to: FR-4.14, FR-4.15 (ICD v1.2 §5.1); TC-CHK-021, TC-CHK-023,
   //   TC-SEC-006
+  //
+  // FR-4.14 (partial: no code updates the status; CHK-INT-01, which
+  // TC-CHK-021 exercises, is missing). This route itself is TC-CHK-023.
   //
   // Returns only the order's current lifecycle status (FR-4.14, Table 6-6)
   // for display on the registered user's account dashboard (FR-4.15). A

@@ -5,7 +5,12 @@ import type { Totals } from './money.ts';
 import type { Address } from './validation.ts';
 
 // Persistence for orders, order items, status history, and payments
-// (ICD v1.2 §5.2; Tables 6-2 to 6-6).
+// (Checkout ICD v1.2 §5.2; Tables 6-2 to 6-6).
+// "ICD" and bare § and Table references here are to the Checkout/Order
+// Service ICD v1.2 (docs/icd/checkout-order-service.md).
+// Implements SRS v1.2 (docs/srs.md) FR-1.19 to FR-1.21 (order history),
+// FR-4.10, FR-4.11 (persistent order record), FR-4.14 (status tracking,
+// partial), FR-4.15 (status lookup), and the §3.4 order entities.
 // ICD v1.2 gaps (§5.2), still the ICD v1.0 layout:
 //  - The tables are in the public schema, reached with the PG* variables;
 //    v1.2 puts them in a "checkout" schema reached with CHECKOUT_DB_URL.
@@ -71,6 +76,8 @@ export interface OrderListItem {
  * status-history entry. Each item's name and unit price are copied from the
  * cart line and are immutable afterwards (SRS §3.4, TC-DB-004). Returns the
  * order's creation time.
+ * FR-1.19: a registered user's order keeps their user_id, so it joins their
+ * order history (null for a guest order).
  */
 export async function insertOrder(
   tx: Db,
@@ -116,6 +123,7 @@ export async function insertOrder(
   );
 
   // FR-4.14: the status history (backing CHK-EXT-07 statusHistory) starts at PLACED.
+  // (partial: nothing updates the status afterwards; CHK-INT-01 is missing.)
   await tx.query(`INSERT INTO order_status_history (order_id, status, changed_at) VALUES ($1, 'PLACED', $2)`, [
     order.orderId,
     createdAt,

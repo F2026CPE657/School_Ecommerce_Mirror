@@ -1,10 +1,15 @@
+// Public product search, browse, and filter (GET /products, ICD PCAT-EXT-01).
+// Implements SRS v1.2 FR-2.1, FR-2.2, FR-2.4, FR-2.6–FR-2.8, and partly
+// FR-2.3 and FR-2.10; docs/srs.md. FR-2.5 (product detail view) and FR-2.9
+// (featured products) have no route here.
+
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 
 import { ApiError } from '@ecommerce/shared';
 import type { Db } from '@ecommerce/shared';
 
-/** A product as listed in search results (OpenAPI ProductSummary). */
+/** A product as listed in search results (Product Search ICD Table 5-1). */
 export interface ProductSummary {
   id: string;
   sku: string;
@@ -16,7 +21,7 @@ export interface ProductSummary {
   availability: 'IN_STOCK' | 'OUT_OF_STOCK';
 }
 
-/** GET /products' response body (OpenAPI PaginatedProducts). */
+/** GET /products' response body (Product Search ICD Table 5-5). */
 export interface PaginatedProducts {
   items: ProductSummary[];
   page: number;
@@ -46,6 +51,8 @@ const INTEGER = /^\d+$/;
 /**
  * Validates GET /products' query string (ICD PCAT-EXT-01). Throws a 400
  * VALIDATION_ERROR naming the offending parameter.
+ * FR-2.4: category, price-range, and brand filters.
+ * FR-2.7, FR-2.8: requested page, and page size up to MAX_PAGE_SIZE.
  */
 export function parseProductSearch(raw: Request['query']): ProductSearch {
   const query = optionalString(raw, 'query');
@@ -78,6 +85,8 @@ export function parseProductSearch(raw: Request['query']): ProductSearch {
 /**
  * The SQL for a search: the shared WHERE clause (filters combine with AND) and
  * ORDER BY. `values` holds the WHERE clause's parameters, in order.
+ * FR-2.10: sorts by relevance for a text search, else by name (partial: no
+ * client-selected sort, and no price sort).
  */
 export function buildSearchSql(search: ProductSearch): { where: string; orderBy: string; values: unknown[] } {
   const conditions: string[] = [];
@@ -92,12 +101,16 @@ export function buildSearchSql(search: ProductSearch): { where: string; orderBy:
     // Fuzzy: `<%` matches when the term is close to some word in the text
     // (pg_trgm word similarity; the threshold is set in initdb.sql). Best
     // matches first.
+    // FR-2.1: text search across product names and descriptions.
+    // FR-2.2: fuzzy matching tolerates misspellings and partial terms.
     const q = param(search.query);
     conditions.push(`(${q} <% p.name OR ${q} <% p.description)`);
     orderBy = `greatest(word_similarity(${q}, p.name), word_similarity(${q}, p.description)) DESC, ${orderBy}`;
   }
   if (search.category !== undefined) {
     // The category and everything below it.
+    // FR-2.3, FR-2.4: browse/filter by hierarchical category (partial FR-2.3:
+    // no route lists categories for parent/child navigation).
     conditions.push(`p.category_id IN (
       WITH RECURSIVE tree AS (
         SELECT id FROM categories WHERE id = ${param(search.category)}
@@ -107,6 +120,7 @@ export function buildSearchSql(search: ProductSearch): { where: string; orderBy:
       SELECT id FROM tree
     )`);
   }
+  // FR-2.4: price-range and brand filters, combined with the others.
   if (search.priceMin !== undefined) conditions.push(`p.price >= ${param(search.priceMin)}`);
   if (search.priceMax !== undefined) conditions.push(`p.price <= ${param(search.priceMax)}`);
   if (search.brand !== undefined) conditions.push(`lower(p.brand) = lower(${param(search.brand)})`);
@@ -115,7 +129,10 @@ export function buildSearchSql(search: ProductSearch): { where: string; orderBy:
   return { where, orderBy, values };
 }
 
-/** Runs a validated search and shapes the response. */
+/**
+ * Runs a validated search and shapes the response.
+ * FR-2.6, FR-2.7: one page of results, with totals for requesting more.
+ */
 export async function searchProducts(db: Db, search: ProductSearch): Promise<PaginatedProducts> {
   const { where, orderBy, values } = buildSearchSql(search);
   const n = values.length;
@@ -152,7 +169,8 @@ export async function searchProducts(db: Db, search: ProductSearch): Promise<Pag
 export function createProductsRouter(db: Db): Router {
   const router = Router();
 
-  // Search, browse, and filter (ICD PCAT-EXT-01). Unauthenticated (FR-2.1).
+  // Search, browse, and filter (ICD PCAT-EXT-01). Unauthenticated, so guests
+  // and registered users alike can search (FR-2.1).
   router.get('/products', async (req: Request, res: Response) => {
     res.json(await searchProducts(db, parseProductSearch(req.query)));
   });

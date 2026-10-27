@@ -1,3 +1,7 @@
+// Cart Service Express app: mounts the health check, the customer /cart routes
+// (carts.ts) and the internal routes (internal.ts), which cite the FRs they
+// implement (SRS v1.2, docs/srs.md). No SRS functional requirement here.
+
 import express from 'express';
 import type { Express } from 'express';
 

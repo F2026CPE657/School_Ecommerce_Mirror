@@ -1,3 +1,7 @@
+// Checkout/Order Service entry point: reads configuration, wires the stub
+// integrations, and starts the HTTP server. No SRS functional requirement
+// (SRS v1.2, docs/srs.md; configuration via environment variables, §3.5).
+
 import 'dotenv/config';
 
 import { createPool, startServer } from '@ecommerce/shared';

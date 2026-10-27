@@ -4,6 +4,11 @@ import { ApiError } from '@ecommerce/shared';
 
 import { isDatabaseUnavailable } from './db.ts';
 
+// No SRS functional requirement; structured error responses per SRS v1.2
+// (docs/srs.md) §3.6.1.
+// "ICD" and bare § and Table references here are to the Checkout/Order
+// Service ICD v1.2 (docs/icd/checkout-order-service.md).
+//
 // Constructors for the Error Code Catalog (ICD v1.2 §7, Table 7-1), so routes
 // read as `throw cartEmpty()` and the status and code always agree.
 // ICD v1.2 gaps: v1.2 adds 502 DEPENDENCY_UNAVAILABLE (Cart or Auth Service

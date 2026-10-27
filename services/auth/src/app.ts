@@ -9,13 +9,19 @@ import type { JwtPayload } from 'jsonwebtoken';
 import { createHealthRouter, notFoundHandler } from '@ecommerce/shared';
 import type { Db } from '@ecommerce/shared';
 
-// Implements docs/FreshCart_AuthService_openapi.yaml (the wire contract) and
-// docs/auth-service-implementation-notes.md (schema, JWT scheme, policies).
-// Section references (§n) below are to the implementation notes.
+// Implements docs/AuthService_openapi.yaml (the wire contract) and the Auth
+// Service ICD v1.2, docs/icd/auth-service.md (schema, JWT scheme, policies).
+// "Auth ICD" section and table references below are to that ICD.
+//
+// Implements SRS v1.2 (docs/srs.md) FR-1.1–FR-1.18 and FR-1.22: registration,
+// email verification, login, tokens, lockout, profile, saved addresses,
+// password reset, and logout; plus the internal saved-address lookup that
+// Checkout uses for FR-4.4. FR-1.6 is partial (see the profile routes).
+// FR-1.19–FR-1.21 (order history) belong to the Checkout/Order Service.
 
 // --- Configuration ------------------------------------------------------------
 
-/** Fixed `iss` claim on every token this service issues (§2). */
+/** Fixed `iss` claim on every token this service issues (Auth ICD Table 5-1). */
 export const ISSUER = 'freshcart-auth-service';
 
 export interface AuthConfig {
@@ -27,7 +33,7 @@ export interface AuthConfig {
   refreshTokenTtlSeconds: number;
   emailVerificationTtlSeconds: number;
   passwordResetTtlSeconds: number;
-  /** Consecutive login failures, per account or per source IP, before locking (§5). */
+  /** Consecutive login failures, per account or per source IP, before locking (Auth ICD §7.4). */
   maxLoginFailures: number;
   lockoutSeconds: number;
   /** bcrypt cost factor. Tests lower it; each +1 doubles the hashing time. */
@@ -55,10 +61,13 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): AuthConfig 
   return {
     privateKey,
     publicKey,
+    // FR-1.10, FR-1.11: access and refresh lifetimes, configured separately
+    // (partial: refresh > access holds for the defaults but isn't enforced).
     accessTokenTtlSeconds: positiveInt(env, 'ACCESS_TOKEN_TTL_SECONDS', 900),
     refreshTokenTtlSeconds: positiveInt(env, 'REFRESH_TOKEN_TTL_SECONDS', 604_800),
     emailVerificationTtlSeconds: positiveInt(env, 'EMAIL_VERIFICATION_TTL_SECONDS', 86_400),
     passwordResetTtlSeconds: positiveInt(env, 'PASSWORD_RESET_TTL_SECONDS', 3_600),
+    // FR-1.14: lock after three failures, for a configurable cool-down.
     maxLoginFailures: positiveInt(env, 'MAX_LOGIN_FAILURES', 3),
     lockoutSeconds: positiveInt(env, 'LOCKOUT_SECONDS', 900),
     bcryptRounds: positiveInt(env, 'BCRYPT_ROUNDS', 12),
@@ -92,7 +101,9 @@ function throwawayKeyPair(): { privateKey: string; publicKey: string } {
   }));
 }
 
-// --- Notification Component (§3.1) --------------------------------------------
+// --- Notification Component (Auth ICD §4.4) -----------------------------------
+// FR-1.5: email-verification message on registration.
+// FR-1.17: password-reset link to the registered address.
 
 export interface NotificationPayload {
   to: string;
@@ -129,9 +140,9 @@ function notify(notifier: Notifier, payload: NotificationPayload): void {
   }
 }
 
-// --- Errors (§6) --------------------------------------------------------------
+// --- Errors (Auth ICD §6) -----------------------------------------------------
 
-/** An error the client should see, rendered as the §6 error envelope. */
+/** An error the client should see, rendered as the Auth ICD §6 error envelope. */
 export class AuthError extends Error {
   readonly status: number;
   readonly code: string;
@@ -145,6 +156,9 @@ export class AuthError extends Error {
   }
 }
 
+// The status-taking variants also serve the single-use email tokens (FR-1.6,
+// FR-1.18). (Auth ICD v1.2 Table 6-1 names those ONE_TIME_TOKEN_INVALID (400)
+// and ONE_TIME_TOKEN_EXPIRED (410); this sends TOKEN_INVALID/TOKEN_EXPIRED.)
 const unauthorized = () => new AuthError(401, 'UNAUTHORIZED', 'A valid bearer access token is required.');
 const tokenInvalid = (status = 401) => new AuthError(status, 'TOKEN_INVALID', 'The token is invalid or has been revoked.');
 const tokenExpired = (status = 401) => new AuthError(status, 'TOKEN_EXPIRED', 'The token has expired or has already been used.');
@@ -155,9 +169,9 @@ const accountLocked = () =>
   new AuthError(423, 'ACCOUNT_LOCKED', 'Too many failed login attempts. Try again later.');
 
 /**
- * Renders every error as the §6 envelope. Anything that isn't an AuthError is
- * logged and reported as a bare INTERNAL_ERROR, so no stack traces or database
- * messages ever reach the client.
+ * Renders every error as the Auth ICD §6 envelope. Anything that isn't an
+ * AuthError is logged and reported as a bare INTERNAL_ERROR, so no stack traces
+ * or database messages ever reach the client.
  */
 function authErrorHandler(err: unknown, _req: Request, res: Response, _next: NextFunction): void {
   let error: AuthError;
@@ -180,6 +194,7 @@ function isClientBodyError(err: unknown): boolean {
 
 // --- Request validation -------------------------------------------------------
 
+// FR-1.2: email address must be syntactically well-formed.
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PHONE_PATTERN = /^\+?[0-9][0-9 ()\-.]{2,31}$/;
@@ -273,8 +288,10 @@ class BodyValidator {
   }
 }
 
+// FR-1.4: password policy -- minimum length, mixed character types, and no
+// email local part or display name.
 /**
- * The §4 password complexity policy. Returns every rule the password breaks;
+ * The Auth ICD Table 5-3 password complexity policy. Returns every rule the password breaks;
  * empty means it's acceptable.
  */
 export function passwordPolicyViolations(password: string, email: string, displayName: string): string[] {
@@ -380,7 +397,7 @@ function hashOpaqueToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
-// --- JWTs (§2) ----------------------------------------------------------------
+// --- JWTs (Auth ICD §4.3, Tables 5-1 and 5-2) ---------------------------------
 
 export type TokenType = 'access' | 'refresh';
 
@@ -462,6 +479,8 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
 
   // --- helpers that need config/db ---
 
+  // FR-1.8: signed (RS256) JWT access token.
+  // FR-1.10: limited, configurable lifetime.
   function signAccessToken(user: Pick<UserRow, 'id' | 'email' | 'email_verified'>): string {
     return jwt.sign({ email: user.email, email_verified: user.email_verified, token_type: 'access' }, config.privateKey, {
       algorithm: 'RS256',
@@ -472,7 +491,9 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
     });
   }
 
-  /** Signs a refresh token and records its jti so it can be revoked (§1 refresh_tokens). */
+  // FR-1.9: refresh token issued at authentication.
+  // FR-1.11: its own, longer configurable lifetime.
+  /** Signs a refresh token and records its jti so it can be revoked (Auth ICD §4.2 refresh_tokens). */
   async function issueRefreshToken(userId: string): Promise<string> {
     const jti = randomUUID();
     const token = jwt.sign({ token_type: 'refresh' }, config.privateKey, {
@@ -499,14 +520,16 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
     next();
   }
 
-  // Compared against when the email isn't registered, so a login for an
-  // unknown email takes as long as one with a wrong password.
+  // FR-1.13: compared against when the email isn't registered, so a login for
+  // an unknown email takes as long as one with a wrong password.
   let dummyHash: Promise<string> | undefined;
   const getDummyHash = () => (dummyHash ??= bcrypt.hash(randomUUID(), config.bcryptRounds));
 
   /**
-   * Loads an address, enforcing the IDOR rule (§7): its owner must be the
+   * Loads an address, enforcing the IDOR rule (Auth ICD §7.2): its owner must be the
    * token's subject. Checked before anything about the address is returned.
+   * SRS §3.6.3 (owner-only access). Auth ICD v1.2 §7.2 requires a uniform 403 for
+   * missing and non-owned addresses; a missing or malformed id gets 404 here.
    */
   async function loadOwnedAddress(addressId: unknown, userId: string): Promise<AddressRow> {
     const [row] = await queryRows<AddressRow>(db, `SELECT ${ADDRESS_COLUMNS} FROM auth.addresses WHERE id = $1`, [
@@ -522,6 +545,11 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
   const auth = Router();
 
   // AUTH-EXT-01 register account
+  // FR-1.1: register with email, password, and display name.
+  // FR-1.2, FR-1.4: email format and password policy checked.
+  // FR-1.3: email not already registered (409 EMAIL_ALREADY_EXISTS).
+  // FR-1.5: sends the email-verification message.
+  // FR-1.6: issues the time-limited verification token.
   auth.post('/register', async (req: Request, res: Response) => {
     const v = new BodyValidator(req);
     const email = v.email();
@@ -559,6 +587,7 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
   });
 
   // AUTH-EXT-02 verify email address
+  // FR-1.6: verify the email via the time-limited, single-use token.
   auth.post('/verify', async (req: Request, res: Response) => {
     const v = new BodyValidator(req);
     const token = v.string('token', { maxLength: 512 });
@@ -590,15 +619,20 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
   });
 
   // AUTH-EXT-03 authenticate (login)
+  // FR-1.7: authenticate by email and password.
+  // FR-1.8, FR-1.9: issue access and refresh tokens on success.
+  // FR-1.12: reject invalid credentials.
+  // FR-1.13: same response whether email or password was wrong.
+  // FR-1.14: lock after three failures, per account and per source IP.
   auth.post('/login', async (req: Request, res: Response) => {
     const v = new BodyValidator(req);
     const email = v.string('email', { maxLength: 254 })?.toLowerCase();
     const password = v.string('password', { trim: false, maxLength: 256 });
     v.check();
 
-    // §5: failures are tracked per account AND per source IP. Keying the
-    // account by email (not user id) treats unregistered emails the same as
-    // registered ones, so lockouts reveal nothing about which exist.
+    // Auth ICD §7.4: failures are tracked per account AND per source IP.
+    // Keying the account by email (not user id) treats unregistered emails the
+    // same as registered ones, so lockouts reveal nothing about which exist.
     const ip = req.ip ?? req.socket.remoteAddress ?? 'unknown';
     const keys = [`account:${email}`, `ip:${ip}`];
 
@@ -643,6 +677,7 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
   });
 
   // AUTH-EXT-04 refresh access token
+  // FR-1.9: renew an expired access token without re-entering credentials.
   auth.post('/refresh', async (req: Request, res: Response) => {
     const v = new BodyValidator(req);
     const refreshToken = v.string('refreshToken', { maxLength: 4096 });
@@ -664,6 +699,8 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
   });
 
   // AUTH-EXT-05 logout
+  // FR-1.22: log out, invalidating the session's refresh token. (ICD v1.2
+  // requires 401 TOKEN_INVALID for a bad refresh token; this returns 400.)
   auth.post('/logout', requireAccessToken, async (req: Request, res: Response) => {
     const v = new BodyValidator(req);
     const refreshToken = v.string('refreshToken', { maxLength: 4096 });
@@ -691,6 +728,7 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
   });
 
   // AUTH-EXT-06 request password reset
+  // FR-1.17: email a password-reset link to the registered address.
   auth.post('/password-reset/request', async (req: Request, res: Response) => {
     const v = new BodyValidator(req);
     const email = v.email();
@@ -721,6 +759,8 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
   });
 
   // AUTH-EXT-07 confirm password reset
+  // FR-1.18: set a new password with a time-limited, single-use reset token.
+  // FR-1.4: the new password must meet the password policy.
   auth.post('/password-reset/confirm', async (req: Request, res: Response) => {
     const v = new BodyValidator(req);
     const token = v.string('token', { maxLength: 512 });
@@ -744,7 +784,7 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
 
     const passwordHash = await bcrypt.hash(newPassword, config.bcryptRounds);
     // Consume the token, set the password, and revoke every refresh token in
-    // one statement, so they happen together or not at all (§1).
+    // one statement, so they happen together or not at all (Auth ICD §4.2).
     const [reset] = await queryRows<{ id: string }>(
       db,
       `WITH consumed AS (
@@ -768,6 +808,9 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
   });
 
   // AUTH-EXT-08 retrieve profile
+  // FR-1.15: view profile information.
+  // FR-1.6 (partial: Auth ICD v1.2 requires 403 EMAIL_NOT_VERIFIED for
+  // unverified accounts; email_verified is not checked here).
   auth.get('/profile', requireAccessToken, async (_req: Request, res: Response) => {
     const [user] = await queryRows<UserRow>(db, `SELECT ${USER_COLUMNS} FROM auth.users WHERE id = $1`, [
       authClaims(res).sub,
@@ -778,6 +821,9 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
   });
 
   // AUTH-EXT-09 update profile
+  // FR-1.15: update name and contact details.
+  // FR-1.6 (partial: Auth ICD v1.2 requires 403 EMAIL_NOT_VERIFIED for
+  // unverified accounts; email_verified is not checked here).
   auth.put('/profile', requireAccessToken, async (req: Request, res: Response) => {
     const v = new BodyValidator(req);
     const displayName = v.string('displayName', { required: false, maxLength: 100 });
@@ -804,6 +850,8 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
   });
 
   // AUTH-EXT-10 list saved addresses
+  // FR-1.16: view saved shipping addresses.
+  // FR-4.4: the list a registered user picks a saved address from.
   auth.get('/addresses', requireAccessToken, async (_req: Request, res: Response) => {
     const rows = await queryRows<AddressRow>(
       db,
@@ -813,6 +861,7 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
     res.json({ addresses: rows.map(toAddress) });
   });
 
+  // FR-4.3 (in part): required address fields present and well-formed.
   /** Validates an AddressInput (all required) or AddressInputPartial body. */
   function readAddress(req: Request, partial: boolean) {
     const v = new BodyValidator(req);
@@ -841,6 +890,7 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
   }
 
   // AUTH-EXT-11 add saved address
+  // FR-1.16: add a saved shipping address.
   auth.post('/addresses', requireAccessToken, async (req: Request, res: Response) => {
     const a = readAddress(req, false);
     // Making this the default and un-defaulting the others happen together.
@@ -859,6 +909,7 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
   });
 
   // AUTH-EXT-12 update saved address
+  // FR-1.16: update a saved shipping address.
   auth.put('/addresses/:addressId', requireAccessToken, async (req: Request, res: Response) => {
     const { sub } = authClaims(res);
     const existing = await loadOwnedAddress(req.params.addressId, sub);
@@ -899,6 +950,7 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
   });
 
   // AUTH-EXT-13 delete saved address
+  // FR-1.16: delete a saved shipping address.
   auth.delete('/addresses/:addressId', requireAccessToken, async (req: Request, res: Response) => {
     const { sub } = authClaims(res);
     const existing = await loadOwnedAddress(req.params.addressId, sub);
@@ -908,12 +960,15 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
 
   app.use('/auth', auth);
 
-  // --- /internal: service-to-service (§3.2), not routed by the API Gateway ---
+  // --- /internal: service-to-service (Auth ICD §4.5), not routed by the API Gateway
 
   const internal = Router();
 
   // AUTH-INT-01. The caller (Checkout/Order) forwards the end user's bearer
   // JWT, so `sub` is the user on whose behalf it's asking.
+  // FR-4.4: resolve the saved address selected at checkout. (ICD v1.2 path is
+  // /internal/auth/addresses/{addressId} and requires X-Internal-Key; this is
+  // mounted at /internal/addresses/:addressId and checks only the JWT.)
   internal.get('/addresses/:addressId', requireAccessToken, async (req: Request, res: Response) => {
     const row = await loadOwnedAddress(req.params.addressId, authClaims(res).sub);
     res.json(toInternalAddress(row));

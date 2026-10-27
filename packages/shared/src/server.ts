@@ -1,6 +1,9 @@
 import type { Express } from 'express';
 import type { Pool } from 'pg';
 
+// Shared server startup and graceful shutdown. No SRS functional requirement
+// (shared startup code, SRS §3.6.4, docs/srs.md).
+
 /**
  * Starts `app` on `port`, and on SIGINT/SIGTERM (Ctrl+C, `docker stop`, a
  * Kubernetes pod shutting down) stops accepting requests and closes the pool

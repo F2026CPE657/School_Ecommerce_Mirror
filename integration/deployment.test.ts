@@ -1,5 +1,8 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 
+// Smoke tests against the running dev deployment, through the gateway. Covers
+// STP v1.1 §13.5 (TC-INT-006 and TC-INT-007, both partial); see docs/stp.md.
+
 // Where the deployed gateway is. The default works from the dev container
 // while `npm run integrate` is up; CI or Kubernetes can point this elsewhere.
 const GATEWAY_URL = process.env.GATEWAY_URL ?? 'http://gateway:3000';
@@ -24,6 +27,9 @@ beforeAll(async () => {
   }
 });
 
+// STP TC-INT-006 (SRS §3.1.3, §3.4 PostgreSQL): Verify each service connects
+// to its schema and that /ready reflects database reachability. (partial: the
+// deployed gateway is live and its /ready reports its database up)
 describe('gateway', () => {
   it('is live', async () => {
     const res = await get('/health');
@@ -40,6 +46,10 @@ describe('gateway', () => {
   });
 });
 
+// STP TC-INT-007 (SRS §2.1, §3.5): Verify the API Gateway's /health and /ready
+// aggregate the status of every service and report a stopped service as
+// unhealthy. (partial: GET /health/services reports all four deployed services
+// live and ready; a stopped service is not exercised)
 describe('GET /health/services', () => {
   it('reports every capability-thread service live and ready', async () => {
     const res = await get('/health/services');
@@ -60,6 +70,9 @@ describe('GET /health/services', () => {
   });
 });
 
+// STP TC-INT-006 (SRS §3.1.3, §3.4 PostgreSQL): Verify each service connects
+// to its schema. (partial: the gateway reads the seeded users table from the
+// deployed database)
 describe('database', () => {
   // `npm run integrate` recreates integrationdb from initdb.sql, so the seed
   // row is there. Update this if initdb.sql's seed data changes.

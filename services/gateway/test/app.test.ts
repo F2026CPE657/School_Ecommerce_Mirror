@@ -8,6 +8,10 @@ import type { Service } from '../src/services.ts';
 
 import { fakeServices } from './fake-services.ts';
 
+// Gateway app tests. Covers STP v1.1 §13.5 (TC-INT-007, partial) for the
+// /health/services aggregation route; see docs/stp.md. The remaining blocks
+// check route mounting and dev scaffolding and are not STP test cases.
+
 const SAMPLE_USERS = [
   {
     id: 1,
@@ -18,6 +22,8 @@ const SAMPLE_USERS = [
   },
 ];
 
+// Checks the shared /health and /ready routes are mounted on the gateway.
+// Not an STP v1.1 test case.
 describe('health endpoints', () => {
   // Behavior is covered in packages/shared; this only checks they're mounted.
   it('mounts GET /health', async () => {
@@ -40,6 +46,10 @@ const SERVICES: Service[] = [
   { name: 'cart', url: 'http://cart:3000' },
 ];
 
+// STP TC-INT-007 (SRS §2.1, §3.5): Verify the API Gateway's /health and /ready
+// aggregate the status of every service and report a stopped service as
+// unhealthy. (partial: aggregation is exposed at GET /health/services against
+// faked services; a not-ready or down service yields 503 "degraded")
 describe('GET /health/services', () => {
   it('returns 200 and status ok when every service is live and ready', async () => {
     const app = createApp(dbUp(), { services: SERVICES, fetch: fakeServices() });
@@ -77,6 +87,7 @@ describe('GET /health/services', () => {
     expect(res.body.services[0]).toMatchObject({ service: 'auth', live: false, error: '/health: ECONNREFUSED' });
   });
 
+  // Checks the probes run concurrently. Not an STP v1.1 test case.
   it('checks every service at the same time, not one after another', async () => {
     const fetchFn = fakeServices({}, { delayMs: 20 });
     await request(createApp(dbUp(), { services: SERVICES, fetch: fetchFn })).get('/health/services');
@@ -85,6 +96,7 @@ describe('GET /health/services', () => {
     expect(fetchFn.maxInFlight()).toBe(4);
   });
 
+  // Checks the empty-configuration case. Not an STP v1.1 test case.
   it('returns 200 and an empty list when no services are configured', async () => {
     const res = await request(createApp(dbUp())).get('/health/services');
 
@@ -92,6 +104,8 @@ describe('GET /health/services', () => {
     expect(res.body).toEqual({ status: 'ok', services: [] });
   });
 
+  // Not an STP v1.1 test case (TC-INT-007 places aggregation on /health; the
+  // design deliberately keeps it off the gateway's own liveness probe).
   // The design rule behind this route: the gateway's own liveness must not
   // depend on other services, or a Cart outage would make Kubernetes restart
   // the gateway too.
@@ -107,6 +121,7 @@ describe('GET /health/services', () => {
   });
 });
 
+// Checks the dev-scaffold users endpoint. Not an STP v1.1 test case.
 describe('GET /users', () => {
   it('returns the rows of the users table', async () => {
     const res = await request(createApp(dbUp(SAMPLE_USERS))).get('/users');
@@ -130,6 +145,7 @@ describe('GET /users', () => {
   });
 });
 
+// Checks unknown routes return 404. Not an STP v1.1 test case.
 describe('unknown routes', () => {
   it('returns 404', async () => {
     const res = await request(createApp(dbUp())).get('/nope');

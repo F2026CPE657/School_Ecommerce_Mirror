@@ -4,8 +4,16 @@ import { SERVICE_TIMEOUT_MS, checkHealth, servicesFromEnv } from '../src/service
 
 import { fakeServices } from './fake-services.ts';
 
+// Gateway downstream-service configuration and per-service health probes.
+// Covers STP v1.1 §13.5 (TC-INT-007, partial) and §13.12 (TC-PORT-002,
+// partial); see docs/stp.md.
+
 const CART = { name: 'cart', url: 'http://cart:3000' };
 
+// STP TC-PORT-002 (SRS §3.5, §3.6.5): Verify all environment-specific
+// configuration (connection strings, keys, credentials, ports) is supplied
+// through environment variables. (partial: the gateway's downstream service
+// URLs are read from environment variables, with dev-container defaults)
 describe('servicesFromEnv', () => {
   it('defaults to each service on its dev-container port', () => {
     expect(servicesFromEnv({})).toEqual([
@@ -33,6 +41,10 @@ describe('servicesFromEnv', () => {
   });
 });
 
+// STP TC-INT-007 (SRS §2.1, §3.5): Verify the API Gateway's /health and /ready
+// aggregate the status of every service and report a stopped service as
+// unhealthy. (partial: probing one service; not-ready, down, and timed-out
+// services are reported as not live/ready)
 describe('checkHealth', () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -79,6 +91,7 @@ describe('checkHealth', () => {
     });
   });
 
+  // Checks the two probes run in parallel. Not an STP v1.1 test case.
   it('checks /health and /ready in parallel, so latency is one round trip', async () => {
     vi.useFakeTimers();
     const pending = checkHealth(CART, fakeServices({}, { delayMs: 50 }));

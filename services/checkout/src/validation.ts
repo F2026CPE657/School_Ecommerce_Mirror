@@ -1,10 +1,14 @@
 import type { PaymentMethodCode } from './config.ts';
 import { validationError } from './errors.ts';
 
-// Server-side request validation (ICD v1.2 §9.4): every body, header, path
+// Server-side request validation (Checkout ICD v1.2 §9.4): every body, header, path
 // parameter, and query parameter is validated against its §5.1 schema before
 // any of it reaches a query (TC-SEC-005). Messages name the field but never
 // echo its value, since a rejected body may hold payment data (§9.2).
+// Implements SRS v1.2 (docs/srs.md) FR-4.2, FR-4.3, FR-4.4, FR-4.5, and
+// §3.6.3 (server-side input validation; no raw card data accepted).
+// Bare § and Table references here are to the Checkout/Order Service ICD v1.2
+// (docs/icd/checkout-order-service.md), except the SRS § cited just above.
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;

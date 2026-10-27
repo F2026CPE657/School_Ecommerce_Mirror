@@ -7,9 +7,9 @@ Package `@ecommerce/checkout`. Same shape as every service:
 - `src/server.ts` -- starts the app. Default port **3004** in the dev container; `3000` inside its container.
 - `test/` -- Vitest tests.
 
-Governing spec: **FreshCart Checkout/Order Service ICD v1.2** (Draft, 2026-10-11; traces to SRS v1.2, SDD v1.2, STP v1.1). The code was first built from the OpenAPI file, which was derived from ICD v1.0, so it doesn't yet match v1.2 everywhere; see [Conformance to ICD v1.2](#conformance-to-icd-v12).
+Governing spec: **FreshCart Checkout/Order Service ICD v1.2** ([`docs/icd/checkout-order-service.md`](../../docs/icd/checkout-order-service.md); Draft, 2026-10-11; traces to SRS v1.2, SDD v1.2, STP v1.1). "ICD" and bare § and Table numbers below refer to it. The code was first built from an OpenAPI file derived from ICD v1.0 (no longer in `docs/`), so it doesn't yet match v1.2 everywhere; see [Conformance to ICD v1.2](#conformance-to-icd-v12).
 
-Traceability: every route handler starts with a header naming its ICD interface, its "Traces to" FRs (SRS v1.2 numbering, from the ICD's Traces To rows), and a plain-English description taken from the ICD. Rules inside are commented with the ICD section and FR they satisfy (e.g. `// FR-4.13, §5.5: ...`). Each place where the code still differs from v1.2 is marked `ICD v1.2 gap:`, so `grep -rn "ICD v1.2 gap" src` lists them all. Test names cite FRs and STP test cases, using only the test-case IDs the ICD ties to a specific behaviour. The STP in `docs/` is v1.0, whose numbering differs from v1.1.
+Traceability: every route handler starts with a header naming its ICD interface, its "Traces to" FRs (SRS v1.2 numbering, from the ICD's Traces To rows), and a plain-English description taken from the ICD. Rules inside are commented with the ICD section and FR they satisfy (e.g. `// FR-4.13, §5.5: ...`). Each place where the code still differs from v1.2 is marked `ICD v1.2 gap:`, so `grep -rn "ICD v1.2 gap" src` lists them all. Test names cite FRs and STP test cases, using only the test-case IDs the ICD ties to a specific behaviour. Test-case IDs are from STP v1.1 (`docs/stp.md`); FR numbers are from SRS v1.2 (`docs/srs.md`).
 
 ## Endpoints
 | Method & path | ICD | Requirements | Code |
@@ -76,11 +76,11 @@ These are stand-ins until real vendor adapters exist. Each sits behind an interf
 | Dependency | Interface | What runs today |
 |---|---|---|
 | Payment Gateway, via the Payment Integration Adapter (ICD §5.6) | `PaymentGateway` | `createStubPaymentGateway()`, wrapped in `withResilience()` (timeout + circuit breaker). No network calls; no money moves. |
-| Address validation (ICD v1.0 §5.7; withdrawn in v1.2) | `AddressValidator` | `createStubAddressValidator()` |
+| Address validation (ICD v1.0 only; withdrawn in ICD v1.2 §5.7) | `AddressValidator` | `createStubAddressValidator()` |
 | Email, via the Notification Component (FR-4.16, ICD §5.8) | `Notifier` | `consoleNotifier`: logs the email |
 | Auth Service saved addresses (AUTH-INT-01) | `AddressBook` | **Real**: `httpAddressBook(AUTH_URL)`, forwarding the user's own token |
 
-The **stub payment gateway** picks its answer from the payment token's text (from `test_data/25_test_inputs_payment_gateway_mock.csv`):
+The **stub payment gateway** picks its answer from the payment token's text (from `test_data/25_test_inputs_payment_gateway_mock.csv`, on the `test-data` branch):
 
 | Token contains | Payment step | Confirm |
 |---|---|---|
@@ -139,7 +139,7 @@ curl -s "${USER42[@]}" localhost:3004/orders/$ORDER/status | jq    # just the cu
 
 
 ## Tests
-`npm test -w @ecommerce/checkout`. The database tests run the real SQL from `initdb.sql` against [PGlite](https://pglite.dev) (PostgreSQL compiled to WebAssembly, in-process), so they need no Postgres server. Test names cite the STP test case they cover (e.g. `TC-CHK-012`).
+`npm test -w @ecommerce/checkout`. The database tests run the real SQL from `initdb.sql` against [PGlite](https://pglite.dev) (PostgreSQL compiled to WebAssembly, in-process), so they need no Postgres server. Test names cite the STP v1.1 test case they cover (e.g. `TC-CHK-016`).
 
 | File | Covers |
 |---|---|

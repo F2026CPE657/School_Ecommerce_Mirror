@@ -3,7 +3,8 @@ import { vi } from 'vitest';
 import type { Db } from './db.ts';
 
 // Test helpers only; imported as '@ecommerce/shared/testing' so services'
-// runtime code never pulls in vitest.
+// runtime code never pulls in vitest. No SRS functional requirement
+// (docs/srs.md).
 
 /** A database that answers every query with `rows`. */
 export function dbUp(rows: unknown[] = []): Db {

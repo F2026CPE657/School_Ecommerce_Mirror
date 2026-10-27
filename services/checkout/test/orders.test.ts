@@ -8,6 +8,12 @@ import type { OrderStatus } from '../src/order-store.ts';
 import { ADDRESS, buildApp, createTestDb, get, guest, seedGuestCart, seedProduct, user } from './helpers.ts';
 import type { TestDb } from './helpers.ts';
 
+// Order history, order detail, and order status endpoints. Traces to STP v1.1
+// (docs/stp.md) §13.1 TC-ACC-031..033, §13.4 TC-CHK-023, §13.6 TC-DB-004, and
+// §13.8 TC-SEC-006, TC-SEC-007 (several partial; see each test).
+// "ICD" in comments and test titles means the Checkout/Order Service ICD
+// v1.2 (docs/icd/checkout-order-service.md) unless another version is named.
+
 let db: TestDb;
 
 // Starting PGlite can be slow when every workspace's tests run at once.
@@ -50,7 +56,16 @@ async function seedOrder(
 const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000);
 
 describe('GET /orders (CHK-EXT-06)', () => {
-  it("lists only the caller's orders, newest first (FR-1.20; TC-ACC-032, TC-SEC-007)", async () => {
+  // STP TC-ACC-032 (FR-1.20): Verify GET /orders returns only the caller's
+  // orders, newest first, paginated, and filterable by status. (partial: only
+  // the caller's orders, newest first, with the page envelope)
+  //
+  // STP TC-ACC-031 (FR-1.19): Verify ... that guest orders are not associated
+  // with any user. (partial: a guest order is in no one's history)
+  //
+  // STP TC-SEC-006 (SRS §3.6.3): Verify a user cannot access another user's
+  // ... orders. (partial: another user's orders are not listed)
+  it("lists only the caller's orders, newest first (FR-1.20; TC-ACC-032, TC-SEC-006)", async () => {
     const older = await seedOrder('list-user', { createdAt: daysAgo(2) });
     const newer = await seedOrder('list-user', { createdAt: daysAgo(1), status: 'SHIPPED' });
     await seedOrder('someone-else');
@@ -71,6 +86,8 @@ describe('GET /orders (CHK-EXT-06)', () => {
     });
   });
 
+  // STP TC-ACC-032 (FR-1.20): Verify GET /orders returns ... paginated
+  // [results]. (partial: pagination)
   it('paginates', async () => {
     for (let i = 0; i < 5; i++) await seedOrder('page-user', { createdAt: daysAgo(i) });
 
@@ -80,6 +97,8 @@ describe('GET /orders (CHK-EXT-06)', () => {
     expect(res.body.orders).toHaveLength(2);
   });
 
+  // STP TC-ACC-032 (FR-1.20): Verify GET /orders returns ... [results]
+  // filterable by status. (partial: status filter)
   it('filters by status', async () => {
     await seedOrder('filter-user', { status: 'DELIVERED' });
     await seedOrder('filter-user', { status: 'CANCELLED' });
@@ -90,6 +109,8 @@ describe('GET /orders (CHK-EXT-06)', () => {
     expect(res.body.totalItems).toBe(1);
   });
 
+  // Invalid paging and status query parameters return 400. Not an STP v1.1
+  // test case.
   it.each([
     ['pageSize above 50', '?pageSize=51', 'pageSize'],
     ['page 0', '?page=0', 'page'],
@@ -102,6 +123,9 @@ describe('GET /orders (CHK-EXT-06)', () => {
     expect(res.body.error.details).toEqual({ field });
   });
 
+  // STP TC-SEC-007 (SRS §3.6.3): Verify unauthenticated requests to protected
+  // endpoints return 401 with no data disclosed. (partial: GET /orders with
+  // only a guest cart token returns 401)
   it('requires a registered user; a guest cart token is not enough', async () => {
     const productId = await seedProduct(db);
     const { token } = await seedGuestCart(db, [{ productId, quantity: 1 }]);
@@ -113,6 +137,9 @@ describe('GET /orders (CHK-EXT-06)', () => {
 });
 
 describe('GET /orders/{orderId} (CHK-EXT-07)', () => {
+  // STP TC-ACC-033 (FR-1.21): Verify a registered user can view the full
+  // detail of any of their past orders (items, immutable unit prices, address
+  // snapshot, payment summary, status history).
   it('returns the full order with prices as paid and its status history (FR-1.21; TC-ACC-033)', async () => {
     const orderId = await seedOrder('detail-user');
     await db.query(`INSERT INTO order_status_history (order_id, status, changed_at) VALUES ($1, 'PROCESSING', now() + interval '1 hour')`, [
@@ -133,6 +160,8 @@ describe('GET /orders/{orderId} (CHK-EXT-07)', () => {
     });
   });
 
+  // STP TC-DB-004 (SRS §3.4): Verify order_items.unit_price is an immutable
+  // snapshot unaffected by later product price changes.
   it("keeps the price paid even after the product's price changes (TC-DB-004)", async () => {
     const productId = await seedProduct(db, { price: '4.99' });
     const orderId = await seedOrder('price-user');
@@ -144,6 +173,10 @@ describe('GET /orders/{orderId} (CHK-EXT-07)', () => {
     expect(res.body.items[0].unitPrice).toBe('4.99');
   });
 
+  // STP TC-SEC-006 (SRS §3.6.3): Verify a user cannot access another user's
+  // cart, profile, orders, or addresses in any authentication state, and that
+  // owner-scoped resources return the same 403 FORBIDDEN whether they belong to
+  // someone else or do not exist. (partial: GET /orders/{orderId})
   it("answers another user's order and a missing order with the same 403 (TC-SEC-006, ICD §9.3)", async () => {
     const orderId = await seedOrder('owner');
     const { app } = buildApp(db);
@@ -157,6 +190,7 @@ describe('GET /orders/{orderId} (CHK-EXT-07)', () => {
     expect(others.body.error).toEqual({ code: 'FORBIDDEN', message: 'Access denied.', details: {} });
   });
 
+  // A non-UUID orderId returns 400. Not an STP v1.1 test case.
   it('rejects an orderId that is not a UUID with 400', async () => {
     const res = await get(buildApp(db).app, '/orders/42', user('any'));
 
@@ -164,6 +198,9 @@ describe('GET /orders/{orderId} (CHK-EXT-07)', () => {
     expect(res.body.error.details).toEqual({ field: 'orderId' });
   });
 
+  // STP TC-SEC-007 (SRS §3.6.3): Verify unauthenticated requests to protected
+  // endpoints return 401 with no data disclosed. (partial: GET
+  // /orders/{orderId} returns 401)
   it('requires a token', async () => {
     const res = await get(buildApp(db).app, `/orders/${randomUUID()}`, {});
 
@@ -172,7 +209,11 @@ describe('GET /orders/{orderId} (CHK-EXT-07)', () => {
 });
 
 describe('GET /orders/{orderId}/status (CHK-EXT-08)', () => {
-  it("returns the order's current status (FR-4.14, FR-4.15; TC-CHK-021, TC-CHK-023)", async () => {
+  // STP TC-CHK-023 (FR-4.15): Verify a registered user can view an order's
+  // current status, that another user's or a nonexistent order returns 403
+  // FORBIDDEN, and that an unauthenticated request returns 401. (partial: the
+  // owner views the current status)
+  it("returns the order's current status (FR-4.14, FR-4.15; TC-CHK-023)", async () => {
     const orderId = await seedOrder('status-user', { status: 'SHIPPED' });
 
     const res = await get(buildApp(db).app, `/orders/${orderId}/status`, user('status-user'));
@@ -181,6 +222,12 @@ describe('GET /orders/{orderId}/status (CHK-EXT-08)', () => {
     expect(res.body).toEqual({ orderId, status: 'SHIPPED', statusUpdatedAt: expect.any(String) });
   });
 
+  // STP TC-CHK-023 (FR-4.15): Verify ... that another user's ... order returns
+  // 403 FORBIDDEN. (partial: another user's order; nonexistent order and 401
+  // are not checked here)
+  //
+  // STP TC-SEC-006 (SRS §3.6.3): Verify a user cannot access another user's
+  // ... orders. (partial: GET /orders/{orderId}/status)
   it("returns 403 for someone else's order (TC-SEC-006)", async () => {
     const orderId = await seedOrder('status-owner');
 

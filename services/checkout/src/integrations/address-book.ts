@@ -1,9 +1,12 @@
+// Client for the Auth Service's saved-address lookup. Implements SRS v1.2
+// (docs/srs.md) FR-4.4 (use a previously saved address at checkout).
+
 import { ApiError } from '@ecommerce/shared';
 
 import { forbidden, serviceUnavailable, unauthorized } from '../errors.ts';
 import type { Address } from '../validation.ts';
 
-/** The Auth Service's saved-address retrieval, AUTH-INT-01 (ICD v1.2 §5.4; FR-4.4). */
+/** The Auth Service's saved-address retrieval, AUTH-INT-01 (Checkout ICD v1.2 §5.4; FR-4.4). */
 export interface AddressBook {
   /**
    * The saved address `addressId`, if it belongs to the user whose access
@@ -19,7 +22,7 @@ export const ADDRESS_BOOK_TIMEOUT_MS = 2_000;
 
 /**
  * AUTH-INT-01 over HTTP, forwarding the customer's own access token so the
- * Auth Service checks that they own the address (§9.3, §9.5).
+ * Auth Service checks that they own the address (Checkout ICD §9.3, §9.5).
  * ICD v1.2 gaps, matching what the Auth Service implements today:
  *  - Path: v1.2 is GET /internal/auth/addresses/{addressId} with an
  *    X-Internal-Key header; this calls GET /internal/addresses/{addressId}

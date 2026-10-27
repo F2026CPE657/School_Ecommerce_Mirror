@@ -8,6 +8,8 @@ Package `@ecommerce/product-search`. Same shape as every service:
 - `test/` -- Vitest tests.
 
 ## Endpoints
+Per the [Product Search Service ICD v1.2](../../docs/icd/product-search-service.md) (§4.1, §4.3). Of its endpoints only PCAT-EXT-01 and PCAT-INT-01 are implemented, and PCAT-INT-01 takes a service JWT where the ICD specifies an `X-Internal-Key` header (§4.4).
+
 - `GET /products` (ICD PCAT-EXT-01) -- search, browse, and filter, in `src/products.ts`. Query parameters: `query` (fuzzy, trigram-based match on name and description), `category` (UUID; includes subcategories), `priceMin` / `priceMax` (inclusive, e.g. `4.99`), `brand` (exact, case-insensitive), `page` (default 1), `pageSize` (default 20, max 100). Filters combine with AND. Bad parameters get `400` with `{ "error": { "code": "VALIDATION_ERROR", ... } }`.
   - How fuzzy a match can be is `pg_trgm.word_similarity_threshold`, set on the database by `initdb.sql`.
 - `GET /internal/products/{productId}` (ICD PCAT-INT-01) -- service-to-service, in `src/internal.ts`: a product's `id`, `sku`, `name`, `price`, `inventoryCount`, and `availability`, for the Cart Service to check when adding or adjusting a cart item. Requires `Authorization: Bearer <service token>` signed with `SERVICE_JWT_SECRET` with `sub: "cart"`, or it answers `401`. Unknown product (or a non-UUID ID): `404 RESOURCE_NOT_FOUND`. The gateway must never route `/internal/*`.

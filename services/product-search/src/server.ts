@@ -1,3 +1,7 @@
+// Product Search Service entry point: reads configuration from environment
+// variables and starts the server. No SRS functional requirement (SRS v1.2
+// §3.5, docs/srs.md).
+
 import 'dotenv/config';
 
 import { createPool, startServer } from '@ecommerce/shared';

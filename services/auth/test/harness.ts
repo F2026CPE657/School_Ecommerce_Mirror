@@ -29,7 +29,7 @@ export const testKeys = generateKeyPairSync('rsa', {
   privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
 });
 
-/** The production defaults (§2, §5), except a cheap bcrypt cost so the suite stays fast. */
+/** The production defaults (Auth ICD §4.3, §7.4), except a cheap bcrypt cost so the suite stays fast. */
 export const testConfig: AuthConfig = {
   ...testKeys,
   accessTokenTtlSeconds: 900,

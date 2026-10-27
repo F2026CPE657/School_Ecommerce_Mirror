@@ -1,3 +1,7 @@
+// The downstream services the gateway fronts, and their health checks. No SRS
+// functional requirement (availability monitoring, SRS §3.6.2,
+// docs/srs.md).
+
 /** A downstream service the gateway talks to. */
 export interface Service {
   name: string;

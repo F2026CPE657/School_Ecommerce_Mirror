@@ -1,3 +1,7 @@
+// Client for the Product Search Service's product lookup (PCAT-INT-01), used
+// to validate, price, and stock-check products as they are added or adjusted.
+// Supports SRS v1.2 FR-3.1, FR-3.3, FR-3.4 (docs/srs.md).
+
 import { ApiError, signServiceToken } from '@ecommerce/shared';
 
 /** What the Cart Service needs to know about a product (ICD PCAT-INT-01). */
@@ -10,7 +14,7 @@ export interface CatalogProduct {
 }
 
 /**
- * The Product Search Service's internal product lookup (ICD §5.3,
+ * The Product Search Service's internal product lookup (Cart ICD §5.3,
  * PCAT-INT-01). Injected into createApp so tests can stub it.
  */
 export interface ProductCatalog {
@@ -29,7 +33,7 @@ export const CATALOG_TIMEOUT_MS = 2_000;
 export const SERVICE_NAME = 'cart';
 
 /**
- * PCAT-INT-01 over HTTP (Product Search Service OpenAPI, internalGetProduct):
+ * PCAT-INT-01 over HTTP (Product Search ICD §4.3; v1.2 specifies X-Internal-Key):
  * `GET {baseUrl}/internal/products/{productId}` with a service token signed
  * with `serviceJwtSecret`, answering 200 with the product or 404 if there's no
  * such product. Without a secret, Product Search answers 401, which surfaces

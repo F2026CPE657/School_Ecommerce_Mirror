@@ -4,6 +4,9 @@ import { describe, expect, it } from 'vitest';
 
 import { ApiError, errorHandler, notFoundHandler } from '../src/errors.ts';
 
+// Shared error handlers used by every service. Covers STP v1.1 §13.9
+// (TC-REL-001, partial); see docs/stp.md.
+
 function app() {
   return express()
     .use(express.json())
@@ -23,6 +26,7 @@ function app() {
     .use(errorHandler);
 }
 
+// Checks unmatched routes get a JSON 404. Not an STP v1.1 test case.
 describe('notFoundHandler', () => {
   it('answers unmatched routes with a JSON 404', async () => {
     const res = await request(app()).get('/nope');
@@ -32,6 +36,11 @@ describe('notFoundHandler', () => {
   });
 });
 
+// STP TC-REL-001 (SRS §3.6.1): Verify invalid input and internal errors return
+// the structured error envelope without stack traces, database error text, or
+// raw gateway responses. (partial: ApiError and malformed JSON render the
+// {error: {code, message, details?}} envelope; an unexpected error renders a
+// 500 that exposes no error text, though not in the ICD envelope shape)
 describe('errorHandler', () => {
   it('turns a rejected async handler into a JSON 500', async () => {
     const res = await request(app()).get('/boom');

@@ -4,6 +4,10 @@ import { createPool, startServer } from '@ecommerce/shared';
 
 import { configFromEnv, consoleNotifier, createApp } from './app.ts';
 
+// Auth Service entry point: wires the database, config, and notifier into the
+// app and starts it. No SRS functional requirement (bootstrap; configuration
+// from the environment per SRS §3.5, docs/srs.md).
+
 // Connects with the PG* variables, like every other service. The auth schema
 // itself comes from .devcontainer/initdb.sql, like every other table.
 const pool = createPool();

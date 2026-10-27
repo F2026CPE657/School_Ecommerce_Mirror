@@ -1,4 +1,7 @@
-/** The ORDER_CONFIRMATION email's data (ICD v1.2 §5.8; FR-4.16). */
+// Order email notifications. Implements SRS v1.2 (docs/srs.md) FR-4.16
+// (partial: order-confirmation email only; no status-change emails).
+
+/** The ORDER_CONFIRMATION email's data (Checkout ICD v1.2 §5.8; FR-4.16). */
 export interface OrderConfirmationMessage {
   to: string;
   orderId: string;
@@ -8,10 +11,11 @@ export interface OrderConfirmationMessage {
 }
 
 /**
- * The Notification Component (ICD v1.2 §5.8; SDD §4.5.4): a shared,
+ * The Notification Component (Checkout ICD v1.2 §5.8; SDD §4.5.4): a shared,
  * asynchronous dispatcher. Fire-and-forget with retry, always called after
  * the invoking transaction commits, so an email outage cannot block or fail
- * an order and no email is sent for a rolled-back order (TC-INT-004). The
+ * an order (TC-INT-004) and no email is sent for a rolled-back order
+ * (TC-CHK-024). The
  * recipient is orders.contact_email.
  * ICD v1.2 gaps: v1.2's contract is Notification.send({ to, template:
  * "ORDER_CONFIRMATION" | "ORDER_STATUS_CHANGED", data: { orderId, status,
@@ -25,7 +29,7 @@ export interface Notifier {
 
 /**
  * Logs the email instead of sending it; the Email Delivery Service is a stub
- * in this release (ICD §2). Delivery happens after the current request, as a
+ * in this release (Checkout ICD §2). Delivery happens after the current request, as a
  * real queue would.
  */
 export const consoleNotifier: Notifier = {

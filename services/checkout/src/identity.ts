@@ -1,3 +1,9 @@
+// Caller identification: verifies the access token or the guest cart token.
+// Implements SRS v1.2 (docs/srs.md) FR-3.7 (guests may check out with a cart
+// token) and §3.6.3 (RS256 JWT verified with Auth's public key).
+// "ICD" and bare § references here are to the Checkout/Order Service ICD
+// v1.2 (docs/icd/checkout-order-service.md) unless another ICD is named.
+
 import { createHash } from 'node:crypto';
 
 import jwt from 'jsonwebtoken';

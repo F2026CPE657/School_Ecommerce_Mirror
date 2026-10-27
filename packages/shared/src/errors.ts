@@ -1,19 +1,25 @@
 import type { NextFunction, Request, Response } from 'express';
 
+// Shared ICD-style error type and Express error/404 handlers. No SRS
+// functional requirement (structured errors without internals, SRS §3.6.1,
+// docs/srs.md).
+
 /** The error codes the ICDs define for the `{ error: { code, ... } }` body. */
 export type ApiErrorCode =
   | 'VALIDATION_ERROR'
   | 'RESOURCE_NOT_FOUND'
   | 'UNAUTHORIZED'
   | 'FORBIDDEN'
-  // Cart Service ICD.
+  // Cart Service ICD, Table 7-1. (ITEM_NOT_FOUND is not in v1.2, which answers
+  // 403 FORBIDDEN for a cart item that does not exist.)
   | 'PRODUCT_NOT_FOUND'
   | 'ITEM_NOT_FOUND'
   | 'CART_NOT_FOUND'
   | 'CART_ALREADY_CONVERTED'
   | 'INSUFFICIENT_INVENTORY'
   | 'DEPENDENCY_UNAVAILABLE'
-  // Checkout/Order Service ICD, Table 7-1.
+  // Checkout/Order Service ICD, Table 7-1. (ADDRESS_UNDELIVERABLE is not in
+  // v1.2; §5.7 withdraws the address-validation interface.)
   | 'CART_EMPTY'
   | 'CHECKOUT_STEP_OUT_OF_ORDER'
   | 'SUMMARY_STALE'

@@ -6,6 +6,9 @@ import { describe, expect, it } from 'vitest';
 import { requireServiceToken, signServiceToken, verifyToken } from '../src/auth.ts';
 import { errorHandler } from '../src/errors.ts';
 
+// Shared token helpers used by every service. Covers STP v1.1 §13.5
+// (TC-INT-005 and TC-INT-008, both partial); see docs/stp.md.
+
 const SECRET = 'test-secret';
 
 function app(secret: string | undefined) {
@@ -16,6 +19,12 @@ function app(secret: string | undefined) {
     .use(errorHandler);
 }
 
+// STP TC-INT-008 (SRS §3.1.4, §3.6.3): Verify internal endpoints reject a
+// missing or wrong credential with 401. (partial: the shared middleware used by
+// the Cart and Product Search internal routes rejects a missing, malformed,
+// wrongly signed, expired, or disallowed-caller service token, and every token
+// when no secret is configured; the credential is a service bearer token, not
+// X-Internal-Key, and gateway reachability is not tested)
 describe('requireServiceToken', () => {
   it('lets an allowed caller through', async () => {
     const res = await request(app(SECRET)).get('/internal').set('Authorization', `Bearer ${signServiceToken(SECRET, 'cart')}`);
@@ -49,6 +58,11 @@ describe('requireServiceToken', () => {
   });
 });
 
+// STP TC-INT-005 (SRS §3.1.3 JWT Library): Verify each service verifies tokens
+// locally without calling Auth, and rejects bad signatures, expired tokens, a
+// foreign signing key, and a refresh token used as an access token.
+// (partial: local verification that rejects unsigned and subject-less tokens;
+// uses an HS256 shared secret rather than the Auth public key)
 describe('verifyToken', () => {
   it("returns the token's subject", () => {
     expect(verifyToken(jwt.sign({ sub: 'user-1' }, SECRET), SECRET)).toBe('user-1');
@@ -63,6 +77,8 @@ describe('verifyToken', () => {
   });
 });
 
+// Checks service tokens name the caller and live 60 s. Not an STP v1.1 test
+// case.
 describe('signServiceToken', () => {
   it('signs a short-lived token for the caller', () => {
     const payload = jwt.verify(signServiceToken(SECRET, 'cart'), SECRET) as jwt.JwtPayload;

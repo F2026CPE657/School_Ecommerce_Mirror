@@ -1,5 +1,9 @@
 import { Pool } from 'pg';
 
+// Shared PostgreSQL connection pool and the Db interface the services use.
+// No SRS functional requirement (database, SRS §3.4; env configuration,
+// SRS §3.5, docs/srs.md).
+
 /**
  * The slice of `pg.Pool` the routes actually use.
  *

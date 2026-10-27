@@ -5,7 +5,12 @@ import type { AddressValidationResult } from './integrations/address-validation.
 import type { PaymentMethodDetails } from './integrations/payment-gateway.ts';
 import type { Address } from './validation.ts';
 
-// Checkout sessions (ICD v1.2 §4.2, Table 6-1; FR-4.1): a short-lived record
+// Implements SRS v1.2 (docs/srs.md) FR-4.1 (multi-step checkout state),
+// FR-4.2, FR-4.5, FR-4.6, FR-4.9 (per-step storage).
+// "ICD" and bare § and Table references here are to the Checkout/Order
+// Service ICD v1.2 (docs/icd/checkout-order-service.md).
+//
+// Checkout sessions (Checkout ICD v1.2 §4.2, Table 6-1; FR-4.1): a short-lived record
 // of one checkout attempt against one active cart, holding the shipping
 // address, payment selection, and current step.
 //  - Ordering: address -> payment-method -> summary -> confirm.
@@ -119,7 +124,10 @@ export async function saveAddressStep(
   return rows[0] as CheckoutSession;
 }
 
-/** CHK-EXT-03 (FR-4.5): step = PAYMENT_COMPLETE; clears any earlier summary version (§4.2). */
+/**
+ * CHK-EXT-03 (FR-4.5, FR-4.6): step = PAYMENT_COMPLETE, storing the token and
+ * its description without charging it; clears any earlier summary (§4.2).
+ */
 export async function savePaymentStep(
   db: Db,
   sessionId: string,

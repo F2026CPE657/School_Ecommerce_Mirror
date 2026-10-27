@@ -12,7 +12,10 @@ import { identityKey } from './identity.ts';
 // caller identity. A repeat within 24 hours with the same body and identity
 // returns the stored response; a repeat with a different body or identity
 // returns 409 IDEMPOTENCY_KEY_REUSED. A client that loses the response to a
-// successful confirmation can therefore retry safely (TC-REL-002).
+// successful confirmation can therefore retry safely (TC-CHK-016).
+// No SRS functional requirement (SRS v1.2, docs/srs.md §3.6.1 reliability).
+// "ICD" and bare § references here are to the Checkout/Order Service ICD
+// v1.2 (docs/icd/checkout-order-service.md); TC numbers are STP v1.1.
 
 /** Hashes of who sent the request and what it said. */
 export interface RequestFingerprint {

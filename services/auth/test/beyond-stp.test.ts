@@ -2,18 +2,20 @@ import { describe, expect, it } from 'vitest';
 
 import { addressBody, PASSWORD, uniqueEmail, useAuthHarness } from './harness.ts';
 
-// Behavior required by docs/FreshCart_AuthService_openapi.yaml and
-// docs/auth-service-implementation-notes.md that NO test case in the STP
-// (docs/Claude STP.pdf) covers. Each block cites the requirement it comes from
-// instead of an STP ID. If the STP gains matching cases, move these into
-// stp-*.test.ts under the new IDs.
+// Auth Service behavior written before STP v1.1 (docs/stp.md) had matching
+// cases. STP v1.1 now covers several of these blocks, at least in part
+// (TC-ACC-014, 028, 029, 030, 034); those carry the STP ID. The rest are
+// still not traced to an STP v1.1 test case and cite the requirement they
+// come from (docs/AuthService_openapi.yaml and the Auth ICD) instead.
 
 const t = useAuthHarness();
 
-// Not in STP. Source: implementation notes §7 ("Password-reset request returns
-// an identical response whether or not the submitted email is registered").
-// TC-ACC-012 covers enumeration only for login.
-describe('[not in STP] password-reset request does not reveal which emails are registered', () => {
+// STP TC-ACC-028 (FR-1.17): Verify a reset request for a registered email
+// dispatches a reset email with a time-limited, single-use token, and that a
+// request for an unregistered email returns the identical 202 response.
+// (partial: the identical 202 and that only the registered email is mailed;
+// the token itself is checked in stp-accounts.test.ts)
+describe('TC-ACC-028: password-reset request does not reveal which emails are registered', () => {
   it('gives an identical response for a registered and an unregistered email, and emails only the registered one', async () => {
     const user = await t.register();
     const unknown = uniqueEmail();
@@ -29,10 +31,11 @@ describe('[not in STP] password-reset request does not reveal which emails are r
   });
 });
 
-// Not in STP. Source: implementation notes §1 ("A password reset (password
-// update + refresh-token revocation) must occur atomically") and OpenAPI
-// /auth/password-reset/confirm ("all outstanding refresh tokens revoked").
-describe('[not in STP] a password reset signs the user out everywhere', () => {
+// STP TC-ACC-029 (FR-1.18): Verify a valid reset token sets a new password
+// that must satisfy the FR-1.4 policy, that the old password stops working,
+// and that all of the user's refresh tokens are revoked. (partial: all
+// refresh tokens are revoked)
+describe('TC-ACC-029: a password reset signs the user out everywhere', () => {
   it('revokes every outstanding refresh token', async () => {
     const user = await t.register();
     const sessions = [await t.login(user), await t.login(user)];
@@ -49,11 +52,10 @@ describe('[not in STP] a password reset signs the user out everywhere', () => {
   });
 });
 
-// Not in STP. Source: implementation notes §4 (the complexity policy applies
-// "at registration and at password-reset confirmation"). TC-ACC-005's
-// objective does not say where the policy applies; it is tested there at
-// registration.
-describe('[not in STP] password policy at password-reset confirmation', () => {
+// STP TC-ACC-029 (FR-1.18): Verify a valid reset token sets a new password
+// that must satisfy the FR-1.4 policy. (partial: a weak password and one
+// containing the email are rejected at reset confirmation)
+describe('TC-ACC-029: password policy at password-reset confirmation', () => {
   it('rejects a weak new password and leaves the token usable for another try', async () => {
     const user = await t.register();
     await t.call('post', '/auth/password-reset/request', { body: { email: user.email } });
@@ -81,9 +83,9 @@ describe('[not in STP] password policy at password-reset confirmation', () => {
   });
 });
 
-// Not in STP. Source: implementation choice (bcrypt only uses the first 72
-// bytes of a password). Rejecting longer passwords keeps the extra characters
-// from being silently ignored.
+// A 72-byte password upper bound (bcrypt only uses the first 72 bytes, so
+// longer passwords are rejected rather than silently truncated). Not an STP
+// v1.1 test case.
 describe('[not in STP] password length upper bound', () => {
   it('accepts a 72-byte password and rejects a 73-byte one', async () => {
     const register = (password: string) =>
@@ -96,10 +98,12 @@ describe('[not in STP] password length upper bound', () => {
   });
 });
 
-// Not in STP. Source: OpenAPI /auth/verify and /auth/password-reset/confirm
-// (400 TOKEN_INVALID). TC-ACC-008 and TC-ACC-016 cover only expired or used
-// tokens, not ones that were never issued.
-describe('[not in STP] tokens that were never issued', () => {
+// STP TC-ACC-014, TC-ACC-030: one-time tokens that were never issued. Each it
+// below names the case it verifies.
+describe('TC-ACC-014, TC-ACC-030: tokens that were never issued', () => {
+  // STP TC-ACC-014 (FR-1.6): a malformed or unknown verification token returns
+  // 400 ONE_TIME_TOKEN_INVALID. (partial: an unknown token returns 400,
+  // asserted as code TOKEN_INVALID)
   it('rejects an unknown verification token with 400 TOKEN_INVALID', async () => {
     const res = await t.call('post', '/auth/verify', { body: { token: 'never-issued' } });
 
@@ -107,6 +111,8 @@ describe('[not in STP] tokens that were never issued', () => {
     expect(res.body.error.code).toBe('TOKEN_INVALID');
   });
 
+  // STP TC-ACC-030 (FR-1.18): an unknown reset token returns 400
+  // ONE_TIME_TOKEN_INVALID. (partial: asserted as code TOKEN_INVALID)
   it('rejects an unknown password-reset token with 400 TOKEN_INVALID', async () => {
     const res = await t.call('post', '/auth/password-reset/confirm', {
       body: { token: 'never-issued', newPassword: 'N3w!Passw0rd' },
@@ -117,10 +123,14 @@ describe('[not in STP] tokens that were never issued', () => {
   });
 });
 
-// Not in STP. Source: OpenAPI /auth/logout (400 TOKEN_INVALID: "refresh token
-// does not belong to caller or already revoked"). TC-ACC-020 covers only a
-// successful logout; TC-SEC-006's IDOR list does not include sessions.
-describe('[not in STP] logout rejects refresh tokens it should not revoke', () => {
+// Logout refuses refresh tokens it should not revoke. Source: OpenAPI
+// /auth/logout (TOKEN_INVALID: "refresh token does not belong to caller or
+// already revoked"). The first it is traced below; the others are not STP
+// v1.1 test cases.
+describe('TC-ACC-034: logout rejects refresh tokens it should not revoke', () => {
+  // STP TC-ACC-034 (FR-1.22): a refresh token belonging to another user is
+  // rejected with 401 TOKEN_INVALID. (partial: rejected with TOKEN_INVALID,
+  // but this asserts status 400, not 401)
   it("refuses to revoke another user's refresh token, which keeps working", async () => {
     const alice = await t.newUser();
     const bob = await t.newUser();
@@ -152,9 +162,10 @@ describe('[not in STP] logout rejects refresh tokens it should not revoke', () =
   });
 });
 
-// Not in STP. Source: OpenAPI /auth/addresses/{addressId} and
-// /internal/addresses/{addressId} (404 RESOURCE_NOT_FOUND). TC-ACC-014 covers
-// only successful address operations.
+// Addresses that do not exist return 404 RESOURCE_NOT_FOUND (OpenAPI
+// /auth/addresses/{addressId} and /internal/addresses/{addressId}). Not an STP
+// v1.1 test case. Note: TC-ACC-027 and TC-SEC-006 expect the same 403
+// FORBIDDEN here as for another user's address, so this asserts the opposite.
 describe('[not in STP] addresses that do not exist', () => {
   const missing = '00000000-0000-4000-8000-000000000000';
 
@@ -183,8 +194,8 @@ describe('[not in STP] addresses that do not exist', () => {
   });
 });
 
-// Not in STP. Source: existing service convention (every service answers
-// unknown routes with a JSON 404; see packages/shared/src/errors.ts).
+// Unknown routes return a JSON 404 (service convention; see
+// packages/shared/src/errors.ts). Not an STP v1.1 test case.
 describe('[not in STP] unknown routes', () => {
   it('returns 404', async () => {
     const res = await t.call('get', '/auth/nope');

@@ -1,3 +1,9 @@
+// Checkout configuration read from environment variables (SRS v1.2,
+// docs/srs.md §3.5). Implements FR-4.5 in part: the set of payment methods
+// offered is configured here.
+// "ICD" and bare § and Table references here are to the Checkout/Order
+// Service ICD v1.2 (docs/icd/checkout-order-service.md).
+
 /** A payment method code from PAYMENT_METHODS_ENABLED (ICD v1.2 CHK-EXT-02, Table 6-5 method). */
 export type PaymentMethodCode = 'CARD' | 'DIGITAL_WALLET';
 

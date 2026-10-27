@@ -3,7 +3,11 @@ import type { Db } from '@ecommerce/shared';
 import { unauthorized } from './errors.ts';
 import type { Identity } from './identity.ts';
 
-// Cart and inventory access for checkout (ICD v1.2 §5.3, §5.5).
+// Cart and inventory access for checkout (Checkout ICD v1.2 §5.3, §5.5).
+// Bare § references in this file are to the Checkout/Order Service ICD v1.2
+// (docs/icd/checkout-order-service.md); TC numbers are STP v1.1.
+// Implements SRS v1.2 (docs/srs.md) FR-3.10, FR-3.11 (cart converted to the
+// order and cleared) and FR-4.13 (inventory decrement); FR-3.9 only in part.
 //
 // - CART-INT-02 (clear the cart, §5.3) and the inventory decrement (§5.5) are,
 //   as v1.2 specifies, direct cross-schema writes made inside the
@@ -18,7 +22,7 @@ import type { Identity } from './identity.ts';
 
 export type CartLookup =
   | { kind: 'active'; cartId: string }
-  /** The cart has already been turned into an order (FR-3.9). */
+  /** The cart has already been turned into an order (FR-3.10). */
   | { kind: 'converted'; cartId: string }
   /** A registered user with no cart yet. */
   | { kind: 'none' };
@@ -87,7 +91,11 @@ export async function getCartLines(db: Db, cartId: string): Promise<CartLine[]> 
  * every concurrent confirmation takes locks in the same order and none can
  * deadlock. No count can go below zero. If any product is short, nothing is
  * changed and the short product IDs are returned; the caller raises 409
- * INSUFFICIENT_INVENTORY and rolls back (TC-CHK-019, TC-CHK-020).
+ * INSUFFICIENT_INVENTORY and rolls back (TC-CART-015, TC-CHK-019; also the
+ * concurrent case of TC-CHK-020, except that the losing order has not been
+ * authorized yet, so there is nothing to void).
+ * FR-3.9 (partial: availability is checked only here, at confirmation; v1.2
+ * requires it before the cart proceeds to checkout, via CART-INT-01).
  */
 export async function decrementInventory(tx: Db, lines: CartLine[]): Promise<string[]> {
   const wanted = new Map<string, number>();
