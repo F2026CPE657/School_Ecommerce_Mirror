@@ -86,9 +86,15 @@ spec:
               mountPath: /var/lib/postgresql/data
           # Readiness: only send traffic once Postgres accepts connections.
           # Liveness: restart it if it stops answering for ~30s.
+          # Readiness checks over TCP (-h 127.0.0.1): on first boot the image
+          # runs initdb.sql on a temporary server that listens only on the
+          # Unix socket, then shuts it down and starts the real one. A socket
+          # check would call the pod ready during that window, and reset-db
+          # would hit "the database system is shutting down". Liveness stays
+          # on the socket so a slow first boot isn't killed mid-init.
           readinessProbe:
             exec:
-              command: ["sh", "-c", 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"']
+              command: ["sh", "-c", 'pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"']
             periodSeconds: 5
           livenessProbe:
             exec:
