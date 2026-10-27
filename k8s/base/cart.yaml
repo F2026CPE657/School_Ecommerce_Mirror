@@ -27,6 +27,15 @@ spec:
           envFrom:
             - configMapRef: { name: database-config }
             - secretRef: { name: database-credentials }
+          # From the app-secrets Secret (ensure_secrets in lib.sh): the HS256
+          # secret for access tokens and the one for service-to-service tokens.
+          env:
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef: { name: app-secrets, key: JWT_SECRET }
+            - name: SERVICE_JWT_SECRET
+              valueFrom:
+                secretKeyRef: { name: app-secrets, key: SERVICE_JWT_SECRET }
           readinessProbe:
             httpGet: { path: /ready, port: http }
             periodSeconds: 5

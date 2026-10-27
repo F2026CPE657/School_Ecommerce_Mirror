@@ -27,6 +27,16 @@ spec:
           envFrom:
             - configMapRef: { name: database-config }
             - secretRef: { name: database-credentials }
+          # The signing key pair, from the app-secrets Secret (ensure_secrets in
+          # lib.sh). Only auth gets the private key; the others verify with
+          # the public key or their own secrets.
+          env:
+            - name: JWT_PRIVATE_KEY
+              valueFrom:
+                secretKeyRef: { name: app-secrets, key: JWT_PRIVATE_KEY }
+            - name: JWT_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef: { name: app-secrets, key: JWT_PUBLIC_KEY }
           readinessProbe:
             httpGet: { path: /ready, port: http }
             periodSeconds: 5

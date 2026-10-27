@@ -42,7 +42,7 @@ GATEWAY_URL=http://host.docker.internal:8081 npm run test:integration
 | `kind-config.yaml` | The cluster itself: one node, with port 8081 on the laptop mapped to the gateway. kind only reads it when creating the cluster. |
 | `base/kustomization.yaml` | The list of everything to deploy. `kubectl apply -k k8s/base` applies it all into the `ecommerce` namespace. [Kustomize](https://kustomize.io/) is built into kubectl. |
 | `base/namespace.yaml` | The `ecommerce` namespace: keeps our resources apart from kind's own. |
-| `base/database.yaml` | **ConfigMap** + **Secret** (connection settings as `PG*` env vars), a headless **Service** (`postgres`), and a **StatefulSet** with a **PersistentVolumeClaim** for the data. |
+| `base/database.yaml` | **ConfigMap** (connection settings as `PG*` env vars), a headless **Service** (`postgres`), and a **StatefulSet** with a **PersistentVolumeClaim** for the data. The password comes from a **Secret** the scripts create; see [Secrets](#secrets). |
 | `base/gateway.yaml` | A **Deployment** (keeps the pod running) and a **NodePort Service** (reachable from outside the cluster). Its comments explain probes, resources, and the security settings. |
 | `base/auth.yaml`, `base/product-search.yaml`, `base/cart.yaml`, `base/checkout.yaml` | The same pattern with a plain (**ClusterIP**) Service: reachable only inside the cluster, at `http://<name>:3000`. |
 | `overlays/ghcr/kustomization.yaml` | A Kustomize **overlay**: the same manifests from `base/`, but with the images pulled from GHCR. See [Running the Published Images](#running-the-published-images). |
@@ -60,6 +60,34 @@ laptop :8081 ──> kind node :30080 ──> Service "gateway" ──> gateway 
 **Images:** the cluster can't see your Docker images directly. `up.sh` builds them (tagged `ecommerce/<name>:kind`), then copies them into the node with `kind load docker-image`. The manifests use `imagePullPolicy: Never`, so a missing image shows up as `ErrImageNeverPull` instead of a confusing failed download from Docker Hub. Because the tag never changes, `up.sh` runs `kubectl rollout restart` to make the pods use the new images.
 
 **Probes:** Kubernetes ignores the Dockerfile's `HEALTHCHECK`. Each service has a **readiness probe** on `/ready` (can it reach the database? If not, its Service stops sending it traffic) and a **liveness probe** on `/health` (is the process alive? If not, restart it).
+
+## Secrets
+
+No passwords or keys are committed. The first time `up.sh` or `up-ghcr.sh` runs on a cluster, it creates two **Secrets** with random values (`ensure_secrets` in `lib.sh`), and every later run leaves them alone:
+
+| Secret | Keys | Used by |
+|---|---|---|
+| `database-credentials` | `PGPASSWORD` | Postgres (it sets the password on its first boot) and every service |
+| `app-secrets` | `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY` | auth signs access tokens (RS256); checkout verifies them with the public key. Only auth gets the private key. |
+| | `JWT_SECRET` | cart (HS256 access tokens) |
+| | `SERVICE_JWT_SECRET` | cart and product-search (service-to-service tokens on `/internal/*`) |
+
+They live only in the cluster, so `down.sh` deletes them, and the next `up.sh` makes new ones. Nobody needs to know the values. To see one anyway:
+
+```sh
+kubectl get secret app-secrets -n ecommerce -o jsonpath='{.data.JWT_SECRET}' | base64 -d
+```
+
+**Choosing the values:** any of `PGPASSWORD`, `JWT_PRIVATE_KEY` + `JWT_PUBLIC_KEY` (both or neither), `JWT_SECRET`, or `SERVICE_JWT_SECRET` set in your shell when the Secret is created is used instead of a random value.
+
+**Replacing them:** the database password is only applied when Postgres first starts on an empty volume, so the simplest way to rotate everything is `bash k8s/down.sh && bash k8s/up.sh`. To replace only `app-secrets` without losing data:
+
+```sh
+kubectl delete secret app-secrets -n ecommerce
+bash k8s/up.sh --keep-db      # or up-ghcr.sh; existing logins stop working
+```
+
+A cluster created before this change still has the old committed `devpassword` Secret, which the scripts keep using. Run `down.sh` once to switch to a random one.
 
 ## Running the Published Images
 
@@ -97,7 +125,7 @@ kubectl get pods -n ecommerce                          # what's running
 kubectl get all -n ecommerce                           # pods, deployments, services, ...
 kubectl describe pod -n ecommerce <pod-name>           # details + recent events (why a pod is stuck)
 kubectl logs -n ecommerce deploy/auth                  # a service's logs (add -f to follow)
-kubectl exec -it -n ecommerce postgres-0 -- psql -U devuser -d devdb    # SQL shell
+kubectl exec -it -n ecommerce postgres-0 -- psql -U devuser -d devdb    # SQL shell (no password needed inside the pod)
 kubectl port-forward -n ecommerce svc/auth 3001:3000   # reach auth at localhost:3001 temporarily
 ```
 
@@ -109,6 +137,7 @@ A good experiment: `kubectl delete pod -n ecommerce -l app=cart`, then watch `ku
 - **`'kind' not found on PATH`** right after installing: open a new terminal.
 - **Pods stuck in `ErrImageNeverPull`**: the images weren't loaded. Re-run `bash k8s/up.sh`.
 - **Pods stuck in `ImagePullBackOff` or `ErrImagePull`** (with `up-ghcr.sh`): `kubectl describe pod -n ecommerce <pod>` shows why. `401`, `403`, or `denied` means the `ghcr-pull` secret's token is wrong, expired, missing `read:packages`, or not SSO-authorized; replace it as described in [The pull secret](#the-pull-secret-one-time-per-cluster). `not found` means that tag doesn't exist; check `newTag` in `overlays/ghcr/kustomization.yaml`.
+- **A pod stuck in `CreateContainerConfigError`**: `kubectl describe pod` will say a secret is missing. The scripts create `database-credentials` and `app-secrets`; if you applied the manifests by hand (`kubectl apply -k`), run `bash k8s/up.sh --keep-db` once to create them.
 - **A pod in `CrashLoopBackOff` or not ready**: `kubectl logs -n ecommerce <pod> --previous` shows why the last attempt died, and `kubectl describe pod ...` shows events (e.g. `OOMKilled`, failing probes).
 - **Port 8081 is already in use**: change `hostPort` in `kind-config.yaml` (and `GATEWAY_URL` in `lib.sh`), then `bash k8s/down.sh && bash k8s/up.sh`.
 - **Changed `kind-config.yaml` and nothing happened**: it's only read when the cluster is created. Recreate it as above.

@@ -27,6 +27,12 @@ spec:
           envFrom:
             - configMapRef: { name: database-config }
             - secretRef: { name: database-credentials }
+          # The Auth Service's public key, from the app-secrets Secret
+          # (ensure_secrets in lib.sh), so it accepts auth's RS256 access tokens.
+          env:
+            - name: JWT_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef: { name: app-secrets, key: JWT_PUBLIC_KEY }
           readinessProbe:
             httpGet: { path: /ready, port: http }
             periodSeconds: 5
