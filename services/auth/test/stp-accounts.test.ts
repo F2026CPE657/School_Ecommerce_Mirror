@@ -13,7 +13,7 @@ import { addressBody, PASSWORD, testKeys, uniqueEmail, uniqueIp, useAuthHarness 
 // Elsewhere in this service: TC-ACC-016's full claim set and TC-ACC-018/019
 // (token lifetimes) are in stp-security.test.ts (TC-INT-005 block),
 // TC-ACC-025 in its TC-REL-001 block, and TC-ACC-027 in its TC-SEC-006 block.
-// Some negative halves (unknown one-time tokens, reset enumeration, reset
+// Some negative halves (unknown or malformed one-time tokens, reset enumeration, reset
 // revocation, logout of another user's token) are in beyond-stp.test.ts.
 // Not here, because they belong to the Checkout Service: TC-ACC-031..033
 // (order history).
@@ -235,41 +235,56 @@ describe('TC-ACC-012: verification email sent on registration', () => {
 // STP TC-ACC-013 (FR-1.6): Verify that until POST /auth/verify succeeds,
 // GET /auth/profile and PUT /auth/profile return 403 EMAIL_NOT_VERIFIED for the
 // account, and that after verification both succeed and emailVerified is
-// true. (partial: emailVerified and the email_verified claim before and after
-// POST /auth/verify; the 403 EMAIL_NOT_VERIFIED denial is not asserted, and
-// these tests read the profile while unverified)
-describe('TC-ACC-013: unverified accounts are marked until verified', () => {
-  it('marks the account and its tokens unverified before verification', async () => {
+// true.
+describe('TC-ACC-013: the profile is unavailable until the email is verified', () => {
+  const notVerified = { error: { code: 'EMAIL_NOT_VERIFIED', message: expect.any(String), details: {} } };
+
+  it('denies GET and PUT /auth/profile with 403 EMAIL_NOT_VERIFIED and changes nothing', async () => {
     const user = await t.register();
     const { accessToken } = await t.login(user);
-
     expect(jwt.decode(accessToken)).toMatchObject({ email_verified: false });
-    const profile = await t.call('get', '/auth/profile', { token: accessToken });
-    expect(profile.body.emailVerified).toBe(false);
+
+    const read = await t.call('get', '/auth/profile', { token: accessToken });
+    const update = await t.call('put', '/auth/profile', { token: accessToken, body: { displayName: 'Changed' } });
+    // Checked before the body: an invalid body is still 403.
+    const invalid = await t.call('put', '/auth/profile', { token: accessToken, body: { displayName: '' } });
+
+    for (const res of [read, update, invalid]) {
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual(notVerified);
+    }
+    const { rows } = await t.db.query('SELECT display_name FROM auth.users WHERE id = $1', [user.id]);
+    expect(rows).toEqual([{ display_name: user.displayName }]);
   });
 
-  it('marks the account and newly issued tokens verified afterwards', async () => {
+  it('allows both once verified, even with an access token issued before verification', async () => {
     const user = await t.register();
-    const { refreshToken } = await t.login(user);
+    const { accessToken, refreshToken } = await t.login(user);
 
     const res = await t.call('post', '/auth/verify', { body: { token: user.verificationToken } });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ verified: true, userId: user.id });
 
+    // users.email_verified is read at request time (Auth ICD AUTH-EXT-08/09).
+    const read = await t.call('get', '/auth/profile', { token: accessToken });
+    expect(read.status).toBe(200);
+    expect(read.body.emailVerified).toBe(true);
+    const update = await t.call('put', '/auth/profile', { token: accessToken, body: { displayName: 'Changed' } });
+    expect(update.status).toBe(200);
+    expect(update.body).toMatchObject({ displayName: 'Changed', emailVerified: true });
+
+    // Newly issued tokens carry the verified claim.
     const refreshed = await t.call('post', '/auth/refresh', { body: { refreshToken } });
     expect(jwt.decode(refreshed.body.accessToken)).toMatchObject({ email_verified: true });
-    const { accessToken } = await t.login(user);
-    expect(jwt.decode(accessToken)).toMatchObject({ email_verified: true });
-    const profile = await t.call('get', '/auth/profile', { token: accessToken });
-    expect(profile.body.emailVerified).toBe(true);
+    const again = await t.login(user);
+    expect(jwt.decode(again.accessToken)).toMatchObject({ email_verified: true });
   });
 });
 
 // STP TC-ACC-014 (FR-1.6): Verify an expired or already-used verification
 // token returns 410 ONE_TIME_TOKEN_EXPIRED and a malformed or unknown token
-// returns 400 ONE_TIME_TOKEN_INVALID. (partial: expired and used tokens return
-// 410, asserted as code TOKEN_EXPIRED; the unknown-token half is in
-// beyond-stp.test.ts)
+// returns 400 ONE_TIME_TOKEN_INVALID. (partial: expired and used tokens; the
+// malformed and unknown half is in beyond-stp.test.ts)
 describe('TC-ACC-014: expired or used verification tokens are rejected', () => {
   it('rejects a token that was already used', async () => {
     const user = await t.register();
@@ -278,7 +293,7 @@ describe('TC-ACC-014: expired or used verification tokens are rejected', () => {
     const res = await t.call('post', '/auth/verify', { body: { token: user.verificationToken } });
 
     expect(res.status).toBe(410);
-    expect(res.body.error.code).toBe('TOKEN_EXPIRED');
+    expect(res.body.error.code).toBe('ONE_TIME_TOKEN_EXPIRED');
   });
 
   it('rejects an expired token and leaves the account unverified', async () => {
@@ -291,7 +306,7 @@ describe('TC-ACC-014: expired or used verification tokens are rejected', () => {
     const res = await t.call('post', '/auth/verify', { body: { token: user.verificationToken } });
 
     expect(res.status).toBe(410);
-    expect(res.body.error.code).toBe('TOKEN_EXPIRED');
+    expect(res.body.error.code).toBe('ONE_TIME_TOKEN_EXPIRED');
     const { rows } = await t.db.query('SELECT email_verified FROM auth.users WHERE id = $1', [user.id]);
     expect(rows).toEqual([{ email_verified: false }]);
   });
@@ -360,6 +375,7 @@ describe('TC-ACC-015, TC-ACC-016: login issues a correctly signed access token',
 describe('TC-ACC-017: refresh token obtains a new access token', () => {
   it('issues a new, working access token from the refresh token alone', async () => {
     const user = await t.register();
+    await t.verify(user);
     const { accessToken, refreshToken } = await t.login(user);
 
     const res = await t.call('post', '/auth/refresh', { body: { refreshToken } });
@@ -526,7 +542,7 @@ describe('TC-ACC-024, TC-ACC-026: view and update profile, contact details, and 
       id: user.id,
       email: user.email,
       displayName: user.displayName,
-      emailVerified: false,
+      emailVerified: true,
       contactPhone: null,
       createdAt: expect.any(String),
     });
@@ -667,9 +683,8 @@ describe('TC-ACC-028, TC-ACC-029: password reset workflow', () => {
 
 // STP TC-ACC-030 (FR-1.18): Verify an expired or already-used reset token
 // returns 410 ONE_TIME_TOKEN_EXPIRED and an unknown token returns 400
-// ONE_TIME_TOKEN_INVALID. (partial: expired and used tokens return 410,
-// asserted as code TOKEN_EXPIRED; the unknown-token half is in
-// beyond-stp.test.ts)
+// ONE_TIME_TOKEN_INVALID. (partial: expired and used tokens; the unknown and
+// malformed half is in beyond-stp.test.ts)
 describe('TC-ACC-030: expired or used reset tokens are rejected', () => {
   async function resetToken(email: string): Promise<string> {
     await t.call('post', '/auth/password-reset/request', { body: { email } });
@@ -684,7 +699,7 @@ describe('TC-ACC-030: expired or used reset tokens are rejected', () => {
     const res = await t.call('post', '/auth/password-reset/confirm', { body: { token, newPassword: 'An0ther!Pw' } });
 
     expect(res.status).toBe(410);
-    expect(res.body.error.code).toBe('TOKEN_EXPIRED');
+    expect(res.body.error.code).toBe('ONE_TIME_TOKEN_EXPIRED');
     const login = await t.call('post', '/auth/login', { body: { email: user.email, password: 'N3w!Passw0rd' } });
     expect(login.status).toBe(200);
   });
@@ -700,7 +715,7 @@ describe('TC-ACC-030: expired or used reset tokens are rejected', () => {
     const res = await t.call('post', '/auth/password-reset/confirm', { body: { token, newPassword: 'N3w!Passw0rd' } });
 
     expect(res.status).toBe(410);
-    expect(res.body.error.code).toBe('TOKEN_EXPIRED');
+    expect(res.body.error.code).toBe('ONE_TIME_TOKEN_EXPIRED');
     const login = await t.call('post', '/auth/login', { body: { email: user.email, password: user.password } });
     expect(login.status).toBe(200);
   });

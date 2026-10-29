@@ -1,12 +1,13 @@
+import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 
-import { addressBody, PASSWORD, uniqueEmail, useAuthHarness } from './harness.ts';
+import { PASSWORD, addressBody, uniqueEmail, useAuthHarness } from './harness.ts';
 
 // Auth Service behavior written before STP v1.1 (docs/stp.md) had matching
 // cases. STP v1.1 now covers several of these blocks, at least in part
 // (TC-ACC-014, 028, 029, 030, 034); those carry the STP ID. The rest are
 // still not traced to an STP v1.1 test case and cite the requirement they
-// come from (docs/AuthService_openapi.yaml and the Auth ICD) instead.
+// come from (docs/openapi/auth-service.yaml and the Auth ICD) instead.
 
 const t = useAuthHarness();
 
@@ -98,28 +99,132 @@ describe('[not in STP] password length upper bound', () => {
   });
 });
 
-// STP TC-ACC-014, TC-ACC-030: one-time tokens that were never issued. Each it
-// below names the case it verifies.
-describe('TC-ACC-014, TC-ACC-030: tokens that were never issued', () => {
+// STP TC-ACC-014, TC-ACC-030: one-time tokens that were never issued, or are
+// missing or malformed. Each it below names the case it verifies.
+describe('TC-ACC-014, TC-ACC-030: unknown, missing, and malformed one-time tokens', () => {
+  const invalid = { error: { code: 'ONE_TIME_TOKEN_INVALID', message: expect.any(String), details: {} } };
+
   // STP TC-ACC-014 (FR-1.6): a malformed or unknown verification token returns
-  // 400 ONE_TIME_TOKEN_INVALID. (partial: an unknown token returns 400,
-  // asserted as code TOKEN_INVALID)
-  it('rejects an unknown verification token with 400 TOKEN_INVALID', async () => {
+  // 400 ONE_TIME_TOKEN_INVALID.
+  it('rejects an unknown verification token with 400 ONE_TIME_TOKEN_INVALID', async () => {
     const res = await t.call('post', '/auth/verify', { body: { token: 'never-issued' } });
 
     expect(res.status).toBe(400);
-    expect(res.body.error.code).toBe('TOKEN_INVALID');
+    expect(res.body).toEqual(invalid);
+  });
+
+  // STP TC-ACC-014 (FR-1.6): see above. Auth ICD AUTH-EXT-02: a missing or
+  // over-long (more than 512 characters) token is ONE_TIME_TOKEN_INVALID, not
+  // VALIDATION_ERROR.
+  it.each([
+    ['no body', undefined],
+    ['an empty body', {}],
+    ['an empty token', { token: '' }],
+    ['a blank token', { token: '   ' }],
+    ['a number', { token: 42 }],
+    ['null', { token: null }],
+    ['a 513-character token', { token: 'a'.repeat(513) }],
+  ])('rejects a verification request with %s as 400 ONE_TIME_TOKEN_INVALID', async (_case, body) => {
+    const res = await t.call('post', '/auth/verify', { body });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual(invalid);
   });
 
   // STP TC-ACC-030 (FR-1.18): an unknown reset token returns 400
-  // ONE_TIME_TOKEN_INVALID. (partial: asserted as code TOKEN_INVALID)
-  it('rejects an unknown password-reset token with 400 TOKEN_INVALID', async () => {
+  // ONE_TIME_TOKEN_INVALID.
+  it('rejects an unknown password-reset token with 400 ONE_TIME_TOKEN_INVALID', async () => {
     const res = await t.call('post', '/auth/password-reset/confirm', {
       body: { token: 'never-issued', newPassword: 'N3w!Passw0rd' },
     });
 
     expect(res.status).toBe(400);
+    expect(res.body).toEqual(invalid);
+  });
+
+  // STP TC-ACC-030 (FR-1.18): see above. Auth ICD AUTH-EXT-07: a missing or
+  // over-long token is ONE_TIME_TOKEN_INVALID, checked before the new password.
+  it.each([
+    ['no token', { newPassword: 'N3w!Passw0rd' }],
+    ['a non-string token', { token: ['x'], newPassword: 'N3w!Passw0rd' }],
+    ['a 513-character token', { token: 'a'.repeat(513), newPassword: 'N3w!Passw0rd' }],
+    ['no token and no new password', {}],
+  ])('rejects a reset confirmation with %s as 400 ONE_TIME_TOKEN_INVALID', async (_case, body) => {
+    const res = await t.call('post', '/auth/password-reset/confirm', { body });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual(invalid);
+  });
+
+  // STP TC-ACC-014 (FR-1.6), TC-ACC-030 (FR-1.18): see above. A body that
+  // can't be parsed carries no token either.
+  it.each(['/auth/verify', '/auth/password-reset/confirm'])('reports unparseable JSON on %s as ONE_TIME_TOKEN_INVALID', async (path) => {
+    const res = await request(t.app).post(path).set('Content-Type', 'application/json').send('{"token":');
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual(invalid);
+  });
+
+  // A well-formed token with no new password is a VALIDATION_ERROR. Not an
+  // STP v1.1 test case.
+  it('reports a missing new password as VALIDATION_ERROR', async () => {
+    const res = await t.call('post', '/auth/password-reset/confirm', { body: { token: 'never-issued' } });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatchObject({ code: 'VALIDATION_ERROR', details: { fields: { newPassword: 'is required' } } });
+  });
+});
+
+// The refresh token in the body of AUTH-EXT-04/05: missing or not a string is
+// 400 VALIDATION_ERROR; any string that is not a usable refresh token is 401
+// TOKEN_INVALID (Auth ICD AUTH-EXT-04, AUTH-EXT-05). Not an STP v1.1 test case.
+describe('[not in STP] refresh token in the request body', () => {
+  it.each([
+    ['refresh', undefined],
+    ['refresh', {}],
+    ['refresh', { refreshToken: 42 }],
+    ['logout', undefined],
+    ['logout', {}],
+    ['logout', { refreshToken: null }],
+  ] as const)('POST /auth/%s with body %j is 400 VALIDATION_ERROR', async (route, body) => {
+    const user = await t.newUser();
+
+    const res = await t.call('post', `/auth/${route}`, { token: user.accessToken, body });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it.each([
+    ['refresh', ''],
+    ['refresh', 'not-a-jwt'],
+    ['refresh', 'x'.repeat(5000)],
+    ['logout', ''],
+    ['logout', 'x'.repeat(5000)],
+  ] as const)('POST /auth/%s with a malformed refresh token is 401 TOKEN_INVALID', async (route, refreshToken) => {
+    const user = await t.newUser();
+
+    const res = await t.call('post', `/auth/${route}`, { token: user.accessToken, body: { refreshToken } });
+
+    expect(res.status).toBe(401);
     expect(res.body.error.code).toBe('TOKEN_INVALID');
+  });
+});
+
+// A valid access token whose account has since been deleted. Source: Auth ICD
+// §6 (deleted-account behaviour): adding an address is 401 UNAUTHORIZED, as on
+// the profile endpoints, never a 500.
+describe('[not in STP] adding an address for a deleted account', () => {
+  it('returns 401 UNAUTHORIZED and writes nothing', async () => {
+    const user = await t.newUser();
+    await t.db.query('DELETE FROM users WHERE id = $1', [user.id]);
+
+    const res = await t.call('post', '/auth/addresses', { token: user.accessToken, body: addressBody() });
+
+    expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe('UNAUTHORIZED');
+    const { rows } = await t.db.query('SELECT 1 FROM addresses WHERE user_id = $1', [user.id]);
+    expect(rows).toHaveLength(0);
   });
 });
 
@@ -129,15 +234,14 @@ describe('TC-ACC-014, TC-ACC-030: tokens that were never issued', () => {
 // v1.1 test cases.
 describe('TC-ACC-034: logout rejects refresh tokens it should not revoke', () => {
   // STP TC-ACC-034 (FR-1.22): a refresh token belonging to another user is
-  // rejected with 401 TOKEN_INVALID. (partial: rejected with TOKEN_INVALID,
-  // but this asserts status 400, not 401)
+  // rejected with 401 TOKEN_INVALID.
   it("refuses to revoke another user's refresh token, which keeps working", async () => {
     const alice = await t.newUser();
     const bob = await t.newUser();
 
     const res = await t.call('post', '/auth/logout', { token: bob.accessToken, body: { refreshToken: alice.refreshToken } });
 
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(401);
     expect(res.body.error.code).toBe('TOKEN_INVALID');
     expect((await t.call('post', '/auth/refresh', { body: { refreshToken: alice.refreshToken } })).status).toBe(200);
   });
@@ -148,7 +252,7 @@ describe('TC-ACC-034: logout rejects refresh tokens it should not revoke', () =>
 
     const res = await t.call('post', '/auth/logout', { token: user.accessToken, body: { refreshToken: user.refreshToken } });
 
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(401);
     expect(res.body.error.code).toBe('TOKEN_INVALID');
   });
 
@@ -157,50 +261,19 @@ describe('TC-ACC-034: logout rejects refresh tokens it should not revoke', () =>
 
     const res = await t.call('post', '/auth/logout', { token: user.accessToken, body: { refreshToken: user.accessToken } });
 
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(401);
     expect(res.body.error.code).toBe('TOKEN_INVALID');
   });
 });
 
-// Addresses that do not exist return 404 RESOURCE_NOT_FOUND (OpenAPI
-// /auth/addresses/{addressId} and /internal/addresses/{addressId}). Not an STP
-// v1.1 test case. Note: TC-ACC-027 and TC-SEC-006 expect the same 403
-// FORBIDDEN here as for another user's address, so this asserts the opposite.
-describe('[not in STP] addresses that do not exist', () => {
-  const missing = '00000000-0000-4000-8000-000000000000';
-
-  it.each([
-    ['update', 'put', `/auth/addresses/${missing}`],
-    ['delete', 'delete', `/auth/addresses/${missing}`],
-    ['internal lookup', 'get', `/internal/addresses/${missing}`],
-    ['malformed id', 'put', '/auth/addresses/not-a-uuid'],
-  ] as const)('returns 404 RESOURCE_NOT_FOUND (%s)', async (_case, method, path) => {
-    const user = await t.newUser();
-
-    const res = await t.call(method, path, { token: user.accessToken, body: method === 'put' ? { city: 'x' } : undefined });
-
-    expect(res.status).toBe(404);
-    expect(res.body.error.code).toBe('RESOURCE_NOT_FOUND');
-  });
-
-  it('returns 404 when deleting an address a second time', async () => {
-    const user = await t.newUser();
-    const added = await t.call('post', '/auth/addresses', { token: user.accessToken, body: addressBody() });
-    await t.call('delete', `/auth/addresses/${added.body.id}`, { token: user.accessToken });
-
-    const res = await t.call('delete', `/auth/addresses/${added.body.id}`, { token: user.accessToken });
-
-    expect(res.status).toBe(404);
-  });
-});
-
-// Unknown routes return a JSON 404 (service convention; see
-// packages/shared/src/errors.ts). Not an STP v1.1 test case.
+// Unknown routes return the 404 RESOURCE_NOT_FOUND envelope (shared
+// notFoundHandler, packages/shared/src/errors.ts). Not an STP v1.1 test case.
 describe('[not in STP] unknown routes', () => {
-  it('returns 404', async () => {
+  it('returns 404 RESOURCE_NOT_FOUND', async () => {
     const res = await t.call('get', '/auth/nope');
 
     expect(res.status).toBe(404);
+    expect(res.body.error).toMatchObject({ code: 'RESOURCE_NOT_FOUND', details: {} });
   });
 
   it('does not treat a misspelled route as a login', async () => {
