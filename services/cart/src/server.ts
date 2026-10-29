@@ -4,23 +4,32 @@
 
 import 'dotenv/config';
 
-import { createPool, startServer } from '@ecommerce/shared';
+import { createPool, migrateOnStartup, requireEnv, requirePemEnv, startServer } from '@ecommerce/shared';
 
 import { createApp } from './app.ts';
 import { httpProductCatalog } from './catalog.ts';
+import { parseGuestCartTtlSeconds } from './config.ts';
+import { DB_URL_ENV, MIGRATIONS_DIR, SCHEMA } from './schema.ts';
 
-// Without these, bearer tokens and /internal/* are rejected (guests still
-// work), and Product Search rejects this service's product lookups.
-for (const name of ['JWT_SECRET', 'SERVICE_JWT_SECRET']) {
-  if (!process.env[name]) console.warn(`cart: ${name} is not set; requests that need it will get 401`);
-}
+// Required, with no fallback: the service refuses to start without them.
+const jwtPublicKey = requirePemEnv('JWT_PUBLIC_KEY');
+const internalApiKey = requireEnv('INTERNAL_API_KEY');
+// FR-3.6: guest cart inactivity lifetime; a malformed value stops startup.
+const guestCartTtlSeconds = parseGuestCartTtlSeconds(process.env.GUEST_CART_TTL_SECONDS);
+
+// The service's own schema (SDD v1.2 §2.3): connects with CART_DB_URL (else the
+// PG* variables) with search_path = cart, then brings the schema up to date
+// with its migrations before serving requests, retrying while the database
+// is still starting. A failed migration stops the service.
+const pool = createPool({ schema: SCHEMA, urlEnv: DB_URL_ENV });
+await migrateOnStartup(pool, { schema: SCHEMA, dir: MIGRATIONS_DIR });
 
 // Default port is unique per service so they can all run side by side in the
 // dev container. Containers override it with PORT=3000.
-const pool = createPool();
 const app = createApp(pool, {
-  catalog: httpProductCatalog(process.env.PRODUCT_SEARCH_URL ?? 'http://localhost:3002', process.env.SERVICE_JWT_SECRET),
-  jwtSecret: process.env.JWT_SECRET,
-  serviceJwtSecret: process.env.SERVICE_JWT_SECRET,
+  catalog: httpProductCatalog(process.env.PRODUCT_SEARCH_URL ?? 'http://localhost:3002', internalApiKey),
+  jwtPublicKey,
+  internalApiKey,
+  guestCartTtlSeconds,
 });
 startServer('cart', app, pool, Number(process.env.PORT ?? 3003));

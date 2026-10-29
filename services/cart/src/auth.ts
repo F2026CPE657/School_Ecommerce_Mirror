@@ -1,21 +1,19 @@
-// Cart Service token configuration. No SRS functional requirement (SRS v1.2
-// §3.6.3 security, docs/srs.md). v1.2 §3.5/§3.6.3 require RS256 access tokens
-// and a shared internal API key on internal routes; this still uses HS256
-// secrets for both.
+// Cart Service credential configuration. No SRS functional requirement (SRS
+// v1.2 §3.6.3 security, docs/srs.md). Access tokens are verified by the shared
+// RS256 verifier with the Auth Service's public key (SDD v1.2 §4.5.2); internal
+// routes require the shared X-Internal-Key.
 
 export interface AuthConfig {
   /**
-   * HS256 secret for client access tokens issued by the Auth Service (Cart ICD §4).
-   * Unset: every Authorization header on /cart/* is rejected; guests still work.
+   * JWT_PUBLIC_KEY: the Auth Service's PEM public key, for verifying customer
+   * access tokens (Cart ICD §4). Any missing, invalid, or expired token on a
+   * request that sends one is 401 UNAUTHORIZED (SDD §5.4).
    */
-  jwtSecret?: string;
+  jwtPublicKey: string;
   /**
-   * HS256 secret for service-to-service tokens (Cart ICD §5.4, §9.4), both those
-   * Checkout sends to /internal/* and those this service sends to Product
-   * Search. Unset: every /internal/* request is rejected.
+   * INTERNAL_API_KEY: the X-Internal-Key that callers of /internal/* must send
+   * (Cart ICD §5.4), and that this service sends to Product Search
+   * (PCAT-INT-01).
    */
-  serviceJwtSecret?: string;
+  internalApiKey: string;
 }
-
-/** The `sub` of the only service allowed to call /internal/* (Cart ICD §5.4). */
-export const INTERNAL_CALLERS: readonly string[] = ['checkout'];
