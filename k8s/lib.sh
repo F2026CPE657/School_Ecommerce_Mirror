@@ -41,7 +41,7 @@ k() {
 
 require_tools() {
   local tool missing=0
-  for tool in docker kind kubectl; do
+  for tool in docker kind kubectl openssl; do
     if ! command -v "$tool" >/dev/null 2>&1; then
       echo "error: '$tool' not found on PATH. See k8s/README.md (Prerequisites)." >&2
       missing=1
@@ -65,17 +65,61 @@ require_cluster() {
   fi
 }
 
+# Creates the namespace and the cluster's secrets, generating any that don't
+# exist yet. Nothing secret is committed to git (SDD v1.2 §2.3, §4.5.2):
+#   database-credentials  PGPASSWORD for Postgres and every service
+#   service-keys          JWT_PUBLIC_KEY + INTERNAL_API_KEY (auth, product-search,
+#                         cart, checkout)
+#   auth-signing-key      JWT_PRIVATE_KEY (auth only)
+# Existing secrets are kept, since the database volume and issued tokens
+# depend on them; down.sh deletes the cluster and the secrets with it. To
+# rotate the keys: kubectl delete secret service-keys auth-signing-key -n
+# ecommerce, then re-run up.sh.
+ensure_secrets() {
+  kubectl --context "$KUBE_CONTEXT" apply -f "$K8S_DIR/base/namespace.yaml" >/dev/null
+
+  if ! k get secret database-credentials >/dev/null 2>&1; then
+    echo "==> Generating the database password (secret 'database-credentials')..."
+    k create secret generic database-credentials --from-literal=PGPASSWORD="$(openssl rand -hex 24)" >/dev/null
+  fi
+
+  if ! k get secret service-keys >/dev/null 2>&1 || ! k get secret auth-signing-key >/dev/null 2>&1; then
+    echo "==> Generating the JWT key pair and internal API key (secrets 'service-keys', 'auth-signing-key')..."
+    local tmp
+    tmp="$(abs_dir "$(mktemp -d)")"
+    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$tmp/private.pem" 2>/dev/null
+    openssl pkey -in "$tmp/private.pem" -pubout -out "$tmp/public.pem"
+    # Replace both together, so the public key always matches the private one.
+    k delete secret service-keys auth-signing-key --ignore-not-found >/dev/null
+    k create secret generic auth-signing-key --from-file=JWT_PRIVATE_KEY="$tmp/private.pem" >/dev/null
+    k create secret generic service-keys \
+      --from-file=JWT_PUBLIC_KEY="$tmp/public.pem" \
+      --from-literal=INTERNAL_API_KEY="$(openssl rand -hex 32)" >/dev/null
+    rm -rf "$tmp"
+  fi
+}
+
+# The services that own a database schema (SDD v1.2 §2.3) and create it with
+# their own migrations when they start.
+SCHEMA_SERVICES=(auth product-search cart checkout)
+
 # Empties the database and re-runs .devcontainer/initdb.sql (the copy in the
-# repo, so edits apply without rebuilding the database image). Drops the
-# schema rather than the database so the services' open connections survive.
-# Runs as one transaction: on any error, nothing changes.
+# repo, so edits apply without rebuilding the database image): drops every
+# service's schema (auth, search, cart, checkout, with their
+# schema_migrations) and public, which holds only extensions. Drops schemas
+# rather than the database so the services' open connections survive. Runs
+# as one transaction: on any error, nothing changes. Then restarts the
+# schema-owning services, which re-apply their migrations (tables and the
+# sample catalog) at startup; `kubectl rollout status` waits for them.
 reset_database() {
   { echo 'SET client_min_messages = warning;'
+    echo 'DROP SCHEMA IF EXISTS auth, search, cart, checkout CASCADE;'
     echo 'DROP SCHEMA public CASCADE;'
     echo 'CREATE SCHEMA public;'
     cat "$REPO_ROOT/.devcontainer/initdb.sql"
   } | k exec -i postgres-0 -- sh -c \
       'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -q --single-transaction -f -'
+  k rollout restart deployment "${SCHEMA_SERVICES[@]}" >/dev/null
 }
 
 # Prints the pods, then the gateway's view of every service. Returns non-zero

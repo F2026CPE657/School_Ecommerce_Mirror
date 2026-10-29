@@ -50,6 +50,10 @@ if ! k get secret "$PULL_SECRET" >/dev/null 2>&1; then
     --docker-server=ghcr.io --docker-username="$user" --docker-password="$token" >/dev/null
 fi
 
+# The database password, JWT keys, and internal API key: generated here on
+# the first deploy, never committed (see ensure_secrets in lib.sh).
+ensure_secrets
+
 echo "==> Applying manifests (GHCR images)..."
 k apply -k "$K8S_DIR/overlays/ghcr"
 
@@ -67,7 +71,7 @@ echo "==> Waiting for the database..."
 k rollout status statefulset postgres --timeout=300s
 
 if [ "$keep_db" -eq 0 ]; then
-  echo "==> Resetting the database from .devcontainer/initdb.sql..."
+  echo "==> Resetting the database (initdb.sql, then each service's migrations)..."
   reset_database
 fi
 

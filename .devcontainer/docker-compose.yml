@@ -4,14 +4,25 @@
 # dev deployment that `npm run integrate` starts (see scripts/integrate-up.sh).
 # Services with a profile are skipped by a plain `docker compose up`, so
 # opening the dev container still starts only "app" and "postgres".
+#
+# Secrets and credentials are never written here: every ${...} below comes
+# from the git-ignored .devcontainer/.env (template: .env.example; npm run
+# keys:generate fills in the keys). POSTGRES_* must be set before the dev
+# container can start ("?" makes compose stop with that message otherwise);
+# the keys may be empty until keys:generate runs, but then the services that
+# need them refuse to start, and `npm run integrate` checks for them first.
 x-integration-env: &integration-env
   PGHOST: postgres
+  PGUSER: ${POSTGRES_USER:?set POSTGRES_USER in .devcontainer/.env (see .env.example)}
+  PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .devcontainer/.env (see .env.example)}
   # Its own database on the shared postgres server, recreated by every
   # `npm run integrate`, so integration runs never touch devdb.
   PGDATABASE: integrationdb
-  # Dev-only. Signs and verifies service-to-service tokens (/internal/*), so
-  # every service needs the same value.
-  SERVICE_JWT_SECRET: dev-service-jwt-secret
+# Each service that owns a schema (auth, search, cart, checkout) connects with
+# its own <SERVICE>_DB_URL (SDD v1.2 §2.3), built here from the same
+# credentials -- so POSTGRES_PASSWORD must be URL-safe (letters, digits,
+# "-", "_", ".", "~"). The service sets search_path to its schema and applies
+# its own migrations at startup.
 
 x-integration-service: &integration-service
   profiles: ["integration"]
@@ -32,6 +43,14 @@ services:
       - claude-code-home:/home/node/.claude
       - gemini-antigravity-home:/home/node/.gemini
       - vscode-global-storage:/home/node/.vscode-server/data/User/globalStorage
+    # Database connection for `npm run dev:*`, psql, and the db:* scripts.
+    # The keys are not passed here: each service's own .env (written by npm
+    # run keys:generate) holds just the ones it needs.
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:?set POSTGRES_USER in .devcontainer/.env (see .env.example)}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .devcontainer/.env (see .env.example)}
+      PGDATABASE: ${POSTGRES_DB:?set POSTGRES_DB in .devcontainer/.env (see .env.example)}
     # Fixes ownership of the AI-history volumes before anything else touches
     # them, then keeps the app container running indefinitely in the
     # background. This must happen here (at container start) rather than in
@@ -56,9 +75,9 @@ services:
       dockerfile: postgres.Dockerfile
     restart: unless-stopped
     environment:
-      POSTGRES_USER: devuser
-      POSTGRES_PASSWORD: devpassword
-      POSTGRES_DB: devdb
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .devcontainer/.env (see .env.example)}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .devcontainer/.env (see .env.example)}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .devcontainer/.env (see .env.example)}
     ports:
       - "5432:5432"
     volumes:
@@ -77,33 +96,59 @@ services:
     # gateway run in the dev container (`npm run dev`, port 3000).
     ports:
       - "8080:3000"
-    # `<<` merges are shallow, so extend the shared env rather than replace it.
+    # The gateway has no database (its /ready does not depend on one, SDD
+    # v1.2 §4.5.1), so it gets no PG* settings -- only where the services are
+    # and its per-IP rate limit (429 RATE_LIMITED beyond RATE_LIMIT_MAX
+    # routed requests per RATE_LIMIT_WINDOW_MS).
+    #
+    # TLS: this dev deployment serves plain HTTP. The gateway serves https
+    # (TLS 1.2+) whenever TLS_CERT_PATH and TLS_KEY_PATH point at a PEM
+    # certificate and key inside the container (npm run certs:generate makes
+    # a self-signed pair for `npm run dev`); production always sets them.
+    depends_on:
+      - auth
+      - product-search
+      - cart
+      - checkout
     environment:
-      <<: *integration-env
       AUTH_URL: http://auth:3000
       PRODUCT_SEARCH_URL: http://product-search:3000
       CART_URL: http://cart:3000
       CHECKOUT_URL: http://checkout:3000
+      RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-100}
+      RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-60000}
   auth:
     <<: *integration-service
     build:
       context: ..
       args:
         SERVICE: auth
-    # The JWT signing key pair, from .devcontainer/.env (npm run keys:generate).
-    # If they're missing, auth falls back to a throwaway pair and logs a warning.
-    # Services that only verify tokens (cart, checkout) should get
+    # The JWT signing key pair and the internal API key, from
+    # .devcontainer/.env (npm run keys:generate). Auth refuses to start
+    # without them. Services that only verify tokens (cart, checkout) get
     # JWT_PUBLIC_KEY alone -- never the private key.
     environment:
       <<: *integration-env
       JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:-}
       JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:-}
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
+      # Clients reach Auth only through the gateway, which appends the client's
+      # IP to X-Forwarded-For. Trusting the private (container-network) hop
+      # lets the FR-1.14 per-IP lockout see the real client IP; a client can't
+      # spoof it from a public address, since only private-range hops are trusted.
+      TRUST_PROXY: uniquelocal
+      AUTH_DB_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/integrationdb
   product-search:
     <<: *integration-service
     build:
       context: ..
       args:
         SERVICE: product-search
+    environment:
+      <<: *integration-env
+      # PCAT-INT-01 callers must send it as X-Internal-Key.
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
+      SEARCH_DB_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/integrationdb
   cart:
     <<: *integration-service
     build:
@@ -112,9 +157,13 @@ services:
         SERVICE: cart
     environment:
       <<: *integration-env
+      # PCAT-INT-01 (product lookups).
       PRODUCT_SEARCH_URL: http://product-search:3000
-      # Dev-only; the Auth Service must sign access tokens with it.
-      JWT_SECRET: dev-jwt-secret
+      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:-}
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
+      # FR-3.6: a guest cart unused this long expires (sliding; default 86400).
+      GUEST_CART_TTL_SECONDS: "86400"
+      CART_DB_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/integrationdb
   checkout:
     <<: *integration-service
     build:
@@ -123,10 +172,12 @@ services:
         SERVICE: checkout
     environment:
       <<: *integration-env
-      # AUTH-INT-01 (saved addresses).
+      # AUTH-INT-01 (saved addresses) and CART-INT-01 (the acting cart).
       AUTH_URL: http://auth:3000
-      # Dev-only; the same secret as cart, so one access token works for both.
-      JWT_SECRET: dev-jwt-secret
+      CART_URL: http://cart:3000
+      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:-}
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
+      CHECKOUT_DB_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/integrationdb
 
 volumes:
   ecommerce-node-modules:
