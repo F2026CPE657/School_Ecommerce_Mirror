@@ -1,6 +1,7 @@
 // Checkout configuration read from environment variables (SRS v1.2,
 // docs/srs.md §3.5). Implements FR-4.5 in part: the set of payment methods
-// offered is configured here.
+// offered is configured here. Also the §5.6.2 payment-gateway timeout and
+// circuit-breaker thresholds (SRS §3.6.1).
 // "ICD" and bare § and Table references here are to the Checkout/Order
 // Service ICD v1.2 (docs/icd/checkout-order-service.md).
 
@@ -27,8 +28,12 @@ export interface CheckoutConfig {
   currency: string;
   /** PAYMENT_GATEWAY_TIMEOUT_MS (§5.6.2, default 10,000): per gateway call; then 504. */
   paymentGatewayTimeoutMs: number;
-  /** ICD v1.0 only: address-validation timeout. v1.2 withdrew that service (§5.7). */
-  addressValidationTimeoutMs: number;
+  /** PAYMENT_GATEWAY_CB_FAILURES (§5.6.2, default 5): failures within the window that open the breaker. */
+  paymentGatewayCbFailures: number;
+  /** PAYMENT_GATEWAY_CB_WINDOW_MS (§5.6.2, default 60,000): the window those failures are counted in. */
+  paymentGatewayCbWindowMs: number;
+  /** PAYMENT_GATEWAY_CB_OPEN_MS (§5.6.2, default 30,000): how long the breaker stays open before half-opening. */
+  paymentGatewayCbOpenMs: number;
 }
 
 export const DEFAULT_CONFIG: CheckoutConfig = {
@@ -38,7 +43,9 @@ export const DEFAULT_CONFIG: CheckoutConfig = {
   shippingFee: '5.00',
   currency: 'USD',
   paymentGatewayTimeoutMs: 10_000,
-  addressValidationTimeoutMs: 3_000,
+  paymentGatewayCbFailures: 5,
+  paymentGatewayCbWindowMs: 60_000,
+  paymentGatewayCbOpenMs: 30_000,
 };
 
 /**
@@ -54,11 +61,9 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): CheckoutCon
     shippingFee: decimal(env, 'SHIPPING_FEE', DEFAULT_CONFIG.shippingFee, /^\d+\.\d{2}$/),
     currency: decimal(env, 'STORE_CURRENCY', DEFAULT_CONFIG.currency, /^[A-Z]{3}$/),
     paymentGatewayTimeoutMs: positiveInt(env, 'PAYMENT_GATEWAY_TIMEOUT_MS', DEFAULT_CONFIG.paymentGatewayTimeoutMs),
-    addressValidationTimeoutMs: positiveInt(
-      env,
-      'ADDRESS_VALIDATION_TIMEOUT_MS',
-      DEFAULT_CONFIG.addressValidationTimeoutMs,
-    ),
+    paymentGatewayCbFailures: positiveInt(env, 'PAYMENT_GATEWAY_CB_FAILURES', DEFAULT_CONFIG.paymentGatewayCbFailures),
+    paymentGatewayCbWindowMs: positiveInt(env, 'PAYMENT_GATEWAY_CB_WINDOW_MS', DEFAULT_CONFIG.paymentGatewayCbWindowMs),
+    paymentGatewayCbOpenMs: positiveInt(env, 'PAYMENT_GATEWAY_CB_OPEN_MS', DEFAULT_CONFIG.paymentGatewayCbOpenMs),
   };
 }
 

@@ -1,5 +1,5 @@
 import type { PaymentMethodCode } from './config.ts';
-import { validationError } from './errors.ts';
+import { forbidden, validationError } from './errors.ts';
 
 // Server-side request validation (Checkout ICD v1.2 §9.4): every body, header, path
 // parameter, and query parameter is validated against its §5.1 schema before
@@ -24,10 +24,14 @@ export interface Address {
   country: string;
 }
 
-/** CHK-EXT-01's request body. */
-export type ShippingAddressRequest =
+/**
+ * CHK-EXT-01's request body. contactEmail is set for a guest only (a
+ * registered user's comes from the access token).
+ */
+export type ShippingAddressRequest = (
   | { kind: 'saved'; savedAddressId: string }
-  | { kind: 'new'; address: Address; contactEmail: string | undefined };
+  | { kind: 'new'; address: Address }
+) & { contactEmail?: string };
 
 /**
  * FR-4.3: postal-code formats per destination country ("format validated per
@@ -42,32 +46,39 @@ const POSTAL_CODE_FORMATS: Readonly<Record<string, RegExp>> = {
 const ANY_POSTAL_CODE = /^[A-Za-z0-9][A-Za-z0-9 -]{1,9}$/;
 
 /**
- * CHK-EXT-01 (FR-4.2, FR-4.4): exactly one of savedAddressId (registered users
- * only) or address, plus contactEmail for a guest. Both or neither is 400
- * VALIDATION_ERROR.
+ * CHK-EXT-01 (FR-3.7, FR-4.2, FR-4.4): exactly one of savedAddressId or
+ * address (both or neither is 400 VALIDATION_ERROR). For a guest
+ * (`guest`): savedAddressId is 400 VALIDATION_ERROR (registered users only,
+ * TC-CHK-006), and contactEmail is required and must be a valid email
+ * address. For a registered user contactEmail is ignored, not validated
+ * (the access token's email claim is used instead).
  */
-export function parseShippingAddressRequest(body: unknown): ShippingAddressRequest {
+export function parseShippingAddressRequest(body: unknown, { guest }: { guest: boolean }): ShippingAddressRequest {
   const obj = requireObject(body);
   const hasSaved = 'savedAddressId' in obj;
   const hasNew = 'address' in obj;
   if (hasSaved === hasNew) throw validationError('Provide exactly one of savedAddressId or address.');
+  rejectUnknownFields(obj, [hasSaved ? 'savedAddressId' : 'address', 'contactEmail']);
 
+  let request: ShippingAddressRequest;
   if (hasSaved) {
-    rejectUnknownFields(obj, ['savedAddressId']);
+    if (guest) throw validationError('savedAddressId is available to signed-in customers only.', 'savedAddressId');
     const id = obj.savedAddressId;
     if (typeof id !== 'string' || !UUID.test(id)) {
       throw validationError('savedAddressId must be a UUID.', 'savedAddressId');
     }
-    return { kind: 'saved', savedAddressId: id };
+    request = { kind: 'saved', savedAddressId: id.toLowerCase() };
+  } else {
+    request = { kind: 'new', address: parseAddressInput(obj.address) };
   }
 
-  rejectUnknownFields(obj, ['address', 'contactEmail']);
-  const address = parseAddressInput(obj.address);
-  let contactEmail: string | undefined;
-  if (obj.contactEmail !== undefined) {
-    contactEmail = parseEmail(obj.contactEmail, 'contactEmail');
+  if (guest) {
+    if (obj.contactEmail === undefined) {
+      throw validationError('contactEmail is required for guest checkout.', 'contactEmail');
+    }
+    request.contactEmail = parseEmail(obj.contactEmail, 'contactEmail');
   }
-  return { kind: 'new', address, contactEmail };
+  return request;
 }
 
 /**
@@ -137,10 +148,50 @@ export function parseIdempotencyKey(header: string | undefined): string {
   return header.toLowerCase();
 }
 
-/** CHK-EXT-07/08: 400 VALIDATION_ERROR if orderId is not a well-formed UUID. */
+/**
+ * CHK-EXT-07/08: an orderId that is not a well-formed UUID gets the same 403
+ * FORBIDDEN as an order that doesn't exist or is someone else's (§9.3), so
+ * the response never discloses anything about other customers' orders.
+ */
 export function parseOrderId(value: string): string {
+  if (!UUID.test(value)) throw forbidden();
+  return value.toLowerCase();
+}
+
+/**
+ * CHK-INT-01 (§5.9): a malformed orderId is 400 VALIDATION_ERROR (unlike
+ * CHK-EXT-07/08, which answer 403; this route is internal, so there is
+ * nothing to hide).
+ */
+export function parseInternalOrderId(value: string): string {
   if (!UUID.test(value)) throw validationError('orderId must be a UUID.', 'orderId');
   return value.toLowerCase();
+}
+
+/** CHK-INT-01 target statuses (§5.9): PLACED is never a target. */
+export type TransitionTarget = 'PROCESSING' | 'SHIPPED' | 'DELIVERED' | 'CANCELLED';
+const TRANSITION_TARGETS: readonly TransitionTarget[] = ['PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED'];
+
+/**
+ * CHK-INT-01's request body (§5.9): newStatus is required and one of
+ * PROCESSING, SHIPPED, DELIVERED, CANCELLED (any other value, including
+ * PLACED, is 400 VALIDATION_ERROR); reason is optional, 0-500 characters.
+ */
+export function parseStatusTransitionRequest(body: unknown): { newStatus: TransitionTarget; reason: string | null } {
+  const obj = requireObject(body);
+  rejectUnknownFields(obj, ['newStatus', 'reason']);
+  const newStatus = obj.newStatus;
+  if (typeof newStatus !== 'string' || !(TRANSITION_TARGETS as readonly string[]).includes(newStatus)) {
+    throw validationError(`newStatus must be one of ${TRANSITION_TARGETS.join(', ')}.`, 'newStatus');
+  }
+  let reason: string | null = null;
+  if (obj.reason !== undefined && obj.reason !== null) {
+    if (typeof obj.reason !== 'string' || obj.reason.length > 500) {
+      throw validationError('reason must be a string of at most 500 characters.', 'reason');
+    }
+    reason = obj.reason;
+  }
+  return { newStatus: newStatus as TransitionTarget, reason };
 }
 
 /** `value` as an integer query parameter in [min, max], or `fallback` when absent. */

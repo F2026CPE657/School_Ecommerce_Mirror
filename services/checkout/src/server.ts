@@ -4,37 +4,54 @@
 
 import 'dotenv/config';
 
-import { createPool, startServer } from '@ecommerce/shared';
+import { createPool, migrateOnStartup, requireEnv, requirePemEnv, startServer } from '@ecommerce/shared';
 
 import { createApp } from './app.ts';
+import { httpCartReader } from './carts.ts';
 import { configFromEnv } from './config.ts';
 import { httpAddressBook } from './integrations/address-book.ts';
-import { createStubAddressValidator } from './integrations/address-validation.ts';
-import { consoleNotifier } from './integrations/notifier.ts';
+import { createStubNotifier } from './integrations/notifier.ts';
 import { createStubPaymentGateway, withResilience } from './integrations/payment-gateway.ts';
+import { DB_URL_ENV, MIGRATIONS_DIR, SCHEMA } from './schema.ts';
 
 // Read once at startup, so a bad setting (e.g. TAX_RATE=abc) stops the
 // service here instead of on the first checkout.
 const config = configFromEnv();
 
-// Keys in .env files often have their newlines escaped as "\n".
-const jwtPublicKey = process.env.JWT_PUBLIC_KEY?.replaceAll('\\n', '\n');
-if (!jwtPublicKey && !process.env.JWT_SECRET) {
-  console.warn('checkout: neither JWT_PUBLIC_KEY nor JWT_SECRET is set; every bearer token will get 401');
-}
+// Required, with no fallback: the service refuses to start without them.
+const jwtPublicKey = requirePemEnv('JWT_PUBLIC_KEY');
+const internalApiKey = requireEnv('INTERNAL_API_KEY');
 
-// The Payment Gateway, address-validation service, and email provider are
-// stubs until real vendor adapters exist (see README).
-console.warn('checkout: using the STUB payment gateway and address validator; no real payments are made');
+// The Payment Gateway and email provider are stubs until real vendor adapters
+// exist (see README).
+console.warn('checkout: using the STUB payment gateway and email notifier; no real payments are made');
 
-const pool = createPool();
+// The service's own schema (SDD v1.2 §2.3): connects with CHECKOUT_DB_URL
+// (else the PG* variables) with search_path = checkout, then brings the
+// schema up to date with its migrations before serving requests, retrying
+// while the database is still starting. A failed migration stops the
+// service. The cart and search schemas it also writes (cart.carts,
+// cart.cart_items, search.products) are migrated by their own services.
+const pool = createPool({ schema: SCHEMA, urlEnv: DB_URL_ENV });
+await migrateOnStartup(pool, { schema: SCHEMA, dir: MIGRATIONS_DIR });
 const app = createApp(pool, {
   config,
-  tokens: { jwtPublicKey, jwtSecret: process.env.JWT_SECRET },
-  paymentGateway: withResilience(createStubPaymentGateway(), { timeoutMs: config.paymentGatewayTimeoutMs }),
-  addressValidator: createStubAddressValidator(),
-  addressBook: httpAddressBook(process.env.AUTH_URL ?? 'http://localhost:3001'),
-  notifier: consoleNotifier,
+  tokens: { jwtPublicKey },
+  // Checkout ICD §5.6.2: every adapter call is bounded by the timeout and the
+  // circuit breaker.
+  paymentGateway: withResilience(createStubPaymentGateway(), {
+    timeoutMs: config.paymentGatewayTimeoutMs,
+    failureThreshold: config.paymentGatewayCbFailures,
+    windowMs: config.paymentGatewayCbWindowMs,
+    openForMs: config.paymentGatewayCbOpenMs,
+  }),
+  // AUTH-INT-01 (§5.4) and CART-INT-01 (§5.3): X-Internal-Key plus the
+  // forwarded customer credential.
+  addressBook: httpAddressBook(process.env.AUTH_URL ?? 'http://localhost:3001', internalApiKey),
+  cartReader: httpCartReader(process.env.CART_URL ?? 'http://localhost:3003', internalApiKey),
+  // CHK-INT-01 (§5.9) accepts this key alone.
+  internalApiKey,
+  notifier: createStubNotifier(),
 });
 
 // Default port is unique per service so they can all run side by side in the

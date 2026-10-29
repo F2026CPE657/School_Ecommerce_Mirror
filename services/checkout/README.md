@@ -3,13 +3,13 @@ Capability thread: **Checkout**. Turns a cart into an order through a multi-step
 
 Package `@ecommerce/checkout`. Same shape as every service:
 
-- `src/app.ts` -- `createApp(db, options)` builds the Express app. The database and every external dependency (payment gateway, address validation, Auth Service, email) are injected so tests can stub them.
+- `src/app.ts` -- `createApp(db, options)` builds the Express app. The database and every external dependency (payment gateway, Auth Service AUTH-INT-01, Cart Service CART-INT-01, email) are injected so tests can stub them.
 - `src/server.ts` -- starts the app. Default port **3004** in the dev container; `3000` inside its container.
 - `test/` -- Vitest tests.
 
-Governing spec: **FreshCart Checkout/Order Service ICD v1.2** ([`docs/icd/checkout-order-service.md`](../../docs/icd/checkout-order-service.md); Draft, 2026-10-11; traces to SRS v1.2, SDD v1.2, STP v1.1). "ICD" and bare § and Table numbers below refer to it. The code was first built from an OpenAPI file derived from ICD v1.0 (no longer in `docs/`), so it doesn't yet match v1.2 everywhere; see [Conformance to ICD v1.2](#conformance-to-icd-v12).
+Governing spec: **FreshCart Checkout/Order Service ICD v1.2** ([`docs/icd/checkout-order-service.md`](../../docs/icd/checkout-order-service.md); Draft, 2026-10-11; traces to SRS v1.2, SDD v1.2, STP v1.1). "ICD" and bare § and Table numbers below refer to it. Its OpenAPI description is [`docs/openapi/checkout-order-service.yaml`](../../docs/openapi/checkout-order-service.yaml). Every interface it specifies is implemented; see [Conformance to ICD v1.2](#conformance-to-icd-v12).
 
-Traceability: every route handler starts with a header naming its ICD interface, its "Traces to" FRs (SRS v1.2 numbering, from the ICD's Traces To rows), and a plain-English description taken from the ICD. Rules inside are commented with the ICD section and FR they satisfy (e.g. `// FR-4.13, §5.5: ...`). Each place where the code still differs from v1.2 is marked `ICD v1.2 gap:`, so `grep -rn "ICD v1.2 gap" src` lists them all. Test names cite FRs and STP test cases, using only the test-case IDs the ICD ties to a specific behaviour. Test-case IDs are from STP v1.1 (`docs/stp.md`); FR numbers are from SRS v1.2 (`docs/srs.md`).
+Traceability: every route handler starts with a header naming its ICD interface, its "Traces to" FRs (SRS v1.2 numbering, from the ICD's Traces To rows), and a plain-English description taken from the ICD. Rules inside are commented with the ICD section and FR they satisfy (e.g. `// FR-4.13, §5.5: ...`). Test names cite FRs and STP test cases, using only the test-case IDs the ICD ties to a specific behaviour. Test-case IDs are from STP v1.1 (`docs/stp.md`); FR numbers are from SRS v1.2 (`docs/srs.md`).
 
 ## Endpoints
 | Method & path | ICD | Requirements | Code |
@@ -22,63 +22,45 @@ Traceability: every route handler starts with a header naming its ICD interface,
 | `GET /orders` | CHK-EXT-06 | FR-1.20 | `src/orders.ts` |
 | `GET /orders/{orderId}` | CHK-EXT-07 | FR-1.21 | `src/orders.ts` |
 | `GET /orders/{orderId}/status` | CHK-EXT-08 | FR-4.14, FR-4.15 | `src/orders.ts` |
-| `POST /internal/orders/{orderId}/status` | CHK-INT-01 | FR-4.14, FR-4.16, FR-4.17 | **not implemented** |
+| `POST /internal/orders/{orderId}/status` | CHK-INT-01 | FR-4.14, FR-4.16, FR-4.17 | `src/internal.ts` |
 
-**Who's calling (ICD §4.1).** `/checkout/*` accepts a registered user (`Authorization: Bearer <access token>`) or a guest (`X-Cart-Session-Token`, the token the Cart Service issued). If both are sent, the bearer token wins. Checkout never creates a cart, so an unknown or expired guest token gets `401`. `/orders/*` requires a bearer token.
+**Who's calling (ICD §4.1).** `/checkout/*` accepts a registered user (`Authorization: Bearer <access token>`) or a guest (`X-Cart-Session-Token`, the token the Cart Service issued). If both are sent, the bearer token wins, and both are forwarded to the Cart Service, which merges the guest cart into the user's cart. Any missing, malformed, or expired access token is `401 UNAUTHORIZED`. The address, summary, and confirm steps read the acting cart from the Cart Service's CART-INT-01 (`GET {CART_URL}/internal/carts/current` with `X-Internal-Key` and the forwarded credentials), outside any transaction, mapped per ICD §5.3: no ACTIVE cart is `401` for a guest and `409 CART_EMPTY` for a registered user; an empty cart is `409 CART_EMPTY`; the Cart Service's availability re-check (FR-3.9) failing is `409 INSUFFICIENT_INVENTORY` with the same `details.productIds`; a `401` from the Cart Service is `401`; an unreachable Cart Service, a timeout, or any other answer is `502 DEPENDENCY_UNAVAILABLE`. Checkout never creates a cart. `GET /checkout/payment-methods` and `POST /checkout/payment-method` only identify the caller (no cart is read); the payment step finds the session the caller opened at the address step (by user id, or by the hash of the guest token). `/orders/*` requires a bearer token.
 
-**Step order (ICD §4.2).** address → payment-method → summary → confirm. A step called too early gets `409 CHECKOUT_STEP_OUT_OF_ORDER` with `details.requiredStep`. Re-submitting an earlier step clears the later ones. A session expires `CHECKOUT_SESSION_TTL_SECONDS` after its last completed step (`410`); start again at the address step.
+**Step order (ICD §4.2).** address → payment-method → summary → confirm. A step called too early gets `409 CHECKOUT_STEP_OUT_OF_ORDER` with `details.requiredStep`. Re-submitting an earlier step clears the later ones. A session expires `CHECKOUT_SESSION_TTL_SECONDS` after its last completed step (`410`), and its stored payment token is discarded; start again at the address step.
 
-**Placing the order (ICD §4.3).** `POST /checkout/confirm` runs in one database transaction:
-1. Lock and read the cart.
-2. Check the summary is still what the customer reviewed (`409 SUMMARY_STALE` otherwise).
-3. Decrement inventory (§5.5; `409 INSUFFICIENT_INVENTORY` if any item is short).
-4. Write the order, its items, and its address snapshot.
-5. Authorize payment.
-6. Record the payment.
-7. Clear the cart (CART-INT-02).
-8. Commit.
+**Address step (CHK-EXT-01).** Exactly one of `savedAddressId` or `address`. A guest must send `contactEmail` and may not use `savedAddressId` (`400 VALIDATION_ERROR`); a registered user's `contactEmail` is ignored and the token's email is used. Addresses are checked locally with format rules only (no external validation service). A saved address comes from the Auth Service (AUTH-INT-01): its `403` is passed through, and an unreachable Auth Service is `502 DEPENDENCY_UNAVAILABLE`. The saved address's id is kept on the session and copied into the order's address snapshot (`order_shipping_addresses.source_address_id`).
 
-Any failure rolls all of it back. The confirmation email goes out only after commit, and an email failure never fails the order.
+**Placing the order (ICD §4.3).** `POST /checkout/confirm`:
+1. Before any transaction: read the acting cart through CART-INT-01 (which re-checks availability), find the caller's REVIEWED session (`410` if it expired, discarding its token), and check the summary is still what the customer reviewed (`409 SUMMARY_STALE` otherwise).
+2. Still before any transaction: **authorize payment** keyed by the checkout attempt key `sha256(checkoutId + Idempotency-Key)`. A decline (`402`), an invalid token (`422`), or an unreachable gateway (`502`) ends the request with nothing changed and nothing to void; a timeout is voided with the same key and answers `504`.
+3. One short database transaction, with no network call inside it: lock the cart row (must still be ACTIVE and unchanged; `409 CART_ALREADY_CONVERTED` otherwise), decrement inventory in ascending product order (§5.5; `409 INSUFFICIENT_INVENTORY` if stock was taken meanwhile), write the address snapshot, the order, its items, the AUTHORIZED payment and the first status-history entry, clear the cart (CART-INT-02: `UPDATE ... WHERE status = 'ACTIVE'`, `409 CART_ALREADY_CONVERTED` if no row changed), mark the session CONFIRMED, store the `201` for idempotency, and commit.
+4. If the transaction fails for any reason it is rolled back, and only then is the authorization voided with the same checkout attempt key; a failed void is only logged. A concurrent confirmation with the *same* Idempotency-Key gets the first one's replayed `201` and voids nothing (the gateway gave both the same authorization).
+5. After commit, `ORDER_CONFIRMATION` is sent to the order's contact email through the notifier; an email failure never fails the order.
 
-ICD v1.2 §4.3 orders this differently: it reads and re-validates the cart through CART-INT-01, *authorizes payment before the transaction opens*, and voids the authorization if the transaction then fails, so no network call is made while row locks are held. The code still follows the v1.0 order above.
+**Order status updates (CHK-INT-01, ICD §5.9).** `POST /internal/orders/{orderId}/status` with body `{"newStatus", "reason"?}`, for fulfilment tooling only (the API Gateway never routes `/internal/*`). It needs `X-Internal-Key` and nothing else (`401` with "A valid X-Internal-Key header is required." otherwise, checked before the body is parsed). A malformed orderId, or a `newStatus` other than PROCESSING, SHIPPED, DELIVERED, or CANCELLED (PLACED included), or a `reason` over 500 characters is `400 VALIDATION_ERROR`; an unknown order is `404 ORDER_NOT_FOUND`; a transition Table 6-6 does not allow is `409 INVALID_STATUS_TRANSITION` (details `currentStatus`, `newStatus`). For CANCELLED the authorization is voided first, by order id and gateway reference, outside any transaction; if the gateway refuses the void or can't be reached that is `502 PAYMENT_GATEWAY_UNAVAILABLE`, a timeout `504 PAYMENT_GATEWAY_TIMEOUT`, and nothing changes. Then one transaction locks the order, re-checks the transition, updates `status` and `updated_at`, appends the history row (from, to, reason), and for a cancellation sets the payment VOIDED and restores inventory in ascending product order. After commit `ORDER_STATUS_CHANGED` goes to the order's contact email. The `200` body is `{orderId, status, previousStatus, updatedAt}`. Known limitation (ICD §5.9): because the void comes before the transaction, a cancellation that loses the order lock to a concurrent SHIPPED transition gets `409` and changes nothing in the database, but the authorization has already been voided at the gateway; harmless with the stub, while a real gateway would need re-authorization or reconciliation.
 
-**Idempotency (ICD §9.6).** `Idempotency-Key` (a UUID v4) is required. A retry with the same key, body, and caller within 24 hours returns the original `201` with `Idempotent-Replayed: true`, without placing a second order. The same key with a different body or caller gets `409 IDEMPOTENCY_KEY_REUSED`.
+**Payment gateway timing (ICD §8).** Every gateway call is timed: the time is logged and returned as `Server-Timing: gateway;dur=<ms>` (summed over the request's calls), so gateway time can be subtracted when measuring the 2-second checkout target. The header is on every response for which a gateway call was made, success or error: the payment step once `describeToken` has run, confirm once `authorize` has run (including the void after a timeout or a rolled-back transaction; not on an idempotent replay), and CHK-INT-01 only for a CANCELLED transition. The API Gateway passes it through.
 
-**Errors.** Every error is `{ "error": { "code", "message", "details" } }` (ICD §7, Table 7-1). A database outage is `503 SERVICE_UNAVAILABLE`; anything unexpected is `500 INTERNAL_ERROR` with no internals. `429 RATE_LIMITED` and TLS are API Gateway controls, not this service's.
+**Idempotency (ICD §9.6).** `Idempotency-Key` (a UUID v4) is required, and is checked first: a missing or malformed key is `400 VALIDATION_ERROR` even if the credential is also missing (ICD §5.1.1 gives the full order of checks). Only a successful `201` is stored. A retry with the same key, body, and caller within 24 hours returns the original `201` with `Idempotent-Replayed: true`, without placing a second order. The same key with a different body or caller gets `409 IDEMPOTENCY_KEY_REUSED`. A failed attempt stores nothing, so a retry after it is processed afresh.
+
+**Orders (CHK-EXT-06..08).** Owner only: a malformed order id, a missing order, and someone else's order all get the same `403 FORBIDDEN`.
+
+**Errors.** Every error is `{ "error": { "code", "message", "details" } }` (ICD §7, Table 7-1); `details` is always present (`{}` when empty), and a `400 VALIDATION_ERROR` about one field names it in `details.field`. Errors are rendered by the shared `errorHandler` in `@ecommerce/shared`: a body that isn't valid JSON is `400 VALIDATION_ERROR`; a body field the endpoint doesn't define is `400 VALIDATION_ERROR`; a database outage is `503 SERVICE_UNAVAILABLE`; an unknown route is `404 RESOURCE_NOT_FOUND`; anything unexpected is `500 INTERNAL_ERROR` with no internals.
+
+**API Gateway.** Clients reach `/checkout/*` and `/orders/*` through the API Gateway, which never routes `/internal/*` (it answers `404`). TLS and `429 RATE_LIMITED` are Gateway controls, not this service's: the Gateway serves HTTPS (TLS 1.2+) only when `TLS_CERT_PATH` and `TLS_KEY_PATH` are set (plain HTTP otherwise, for development), and keeps one request budget per source IP shared across all routed endpoints of all services (`429` with `Retry-After` when exceeded).
 
 ## Conformance to ICD v1.2
-The code matches ICD v1.2 on: identification (§4.1, apart from guest-cart merging); step ordering, invalidation, expiry and cardinality (§4.2); all-or-nothing order placement with cart and inventory written directly in the transaction (§4.3, §5.3 CART-INT-02, §5.5); the CHK-EXT-01..08 request and response shapes (except as noted below); idempotency (§9.6); ownership and uniform 403 on orders (§9.3); payment-data handling (§9.2); and the error envelope (§7).
-
-Where it still differs (each is also marked `ICD v1.2 gap:` in the code):
-
-| # | ICD v1.2 | Code today | Needs |
-|---|---|---|---|
-| 1 | §4.3: authorize payment *before* the transaction; void if the transaction fails | Authorizes inside the transaction | Checkout only |
-| 2 | §5.7 withdrawn: local format checks only; no `addressValidation`, no `422 ADDRESS_UNDELIVERABLE` | Still calls the v1.0 stub validator and returns both | Checkout only |
-| 3 | Table 6-1: `paymentMethod` has method, brand, last4; never an expiry date | CHK-EXT-03 also returns `expiryMonth`/`expiryYear` | Checkout only |
-| 4 | CHK-EXT-01: a guest sending `savedAddressId` gets `400` | `401` | Checkout only |
-| 5 | §4.2: payment token discarded on session expiry | Kept until the next address step | Checkout only |
-| 6 | Table 6-5: payment status AUTHORIZED or VOIDED only | Schema also allows CAPTURED | Checkout only |
-| 7 | §5.6.2: gateway keyed by a checkout attempt key (session ID + Idempotency-Key); breaker counts 5 failures in 60 s | Keyed by order ID; breaker counts 5 consecutive failures | Checkout only |
-| 8 | §5.8: `Notification.send({ to, template, data })` with ORDER_CONFIRMATION and ORDER_STATUS_CHANGED | `orderConfirmed()` only | Checkout only |
-| 9 | §5.2: `checkout` schema via `CHECKOUT_DB_URL`; `order_shipping_addresses` table; columns `product_name`, `card_brand`, `card_last4`, `updated_at`; status history with `from_status`/`to_status`/`reason` | Public schema via `PG*`; address as `ship_*` columns on `orders`; v1.0 column names | Checkout + DB scripts |
-| 10 | §5.9 CHK-INT-01: internal status updates, cancellation with void and inventory restore, `404 ORDER_NOT_FOUND`, `409 INVALID_STATUS_TRANSITION` | Not implemented | Checkout only |
-| 11 | §5.3 CART-INT-01: `GET /internal/carts/current` on the Cart Service, with `X-Internal-Key` and the forwarded credential; Cart re-checks availability (FR-3.9) and merges a guest cart into a user's cart | Reads the cart tables directly | Cart Service route |
-| 12 | §5.4 AUTH-INT-01: `GET /internal/auth/addresses/{id}` with `X-Internal-Key`; uniform `403`; unreachable is `502 DEPENDENCY_UNAVAILABLE` | `GET /internal/addresses/{id}`, no key; passes `404` through; unreachable is `503` | Auth Service path + Checkout |
-| 13 | §9.5: `X-Internal-Key` on every internal call | Not sent | All services |
-| 14 | §5.4: RS256 with `JWT_PUBLIC_KEY` only | Also accepts HS256 `JWT_SECRET` when no public key is set (dev) | Decision |
-
-Open question in the ICD itself: §5.6.3 maps an invalid token at confirmation to `422 PAYMENT_TOKEN_INVALID`, but CHK-EXT-05's error table has no 422. The code answers `402 PAYMENT_DECLINED` (category `OTHER`).
+The code implements every interface of ICD v1.2: identification, including forwarding both credentials to CART-INT-01 for guest-cart merging (§4.1); step ordering, invalidation, expiry (with token discard) and cardinality (§4.2); order placement with authorization before the transaction and an all-or-nothing transaction with no network call inside it (§4.3); the CHK-EXT-01..08 and CHK-INT-01 request and response shapes and error codes; CART-INT-01 over HTTP and CART-INT-02 in the transaction (§5.3); AUTH-INT-01 (§5.4); inventory decrement and restore (§5.5); the payment adapter contract, checkout attempt key, timeout and circuit breaker (§5.6); local-only address validation (§5.7); the notifier contract (§5.8); idempotency (§9.6); ownership and uniform 403 on orders (§9.3); payment-data handling (§9.2); and the error envelope (§7).
 
 ## Stubs for external services
 These are stand-ins until real vendor adapters exist. Each sits behind an interface in `src/integrations/`, so replacing it doesn't touch the routes.
 
 | Dependency | Interface | What runs today |
 |---|---|---|
-| Payment Gateway, via the Payment Integration Adapter (ICD §5.6) | `PaymentGateway` | `createStubPaymentGateway()`, wrapped in `withResilience()` (timeout + circuit breaker). No network calls; no money moves. |
-| Address validation (ICD v1.0 only; withdrawn in ICD v1.2 §5.7) | `AddressValidator` | `createStubAddressValidator()` |
-| Email, via the Notification Component (FR-4.16, ICD §5.8) | `Notifier` | `consoleNotifier`: logs the email |
-| Auth Service saved addresses (AUTH-INT-01) | `AddressBook` | **Real**: `httpAddressBook(AUTH_URL)`, forwarding the user's own token |
+| Payment Gateway, via the Payment Integration Adapter (ICD §5.6) | `PaymentGateway`: `describeToken(token)` → `{valid, brand, last4}`, `authorize({checkoutAttemptKey, amount, currency, paymentToken})` → `{approved, gatewayReference, declineCategory}`, `voidAuthorization({checkoutAttemptKey \| orderId, gatewayReference})` → `boolean`; throws only timeout, unavailable, or token-invalid errors | `createStubPaymentGateway()`, wrapped in `withResilience()` (timeout + circuit breaker on every call, including void). No network calls; no money moves. It records what it was asked (`described`, `authorizations`, `voids`). |
+| Email, via the Notification Component (FR-4.16, ICD §5.8) | `Notifier`: `send({to, template, data})`, template `ORDER_CONFIRMATION` or `ORDER_STATUS_CHANGED` | `createStubNotifier()`: records every payload in `sent`, then logs it after the request, retrying a failed delivery |
+| Cart Service CART-INT-01 (ICD §5.3) | `CartReader` | **Real**: `httpCartReader(CART_URL, INTERNAL_API_KEY)`, sending `X-Internal-Key` and forwarding the customer's bearer token and/or guest session token |
+| Auth Service saved addresses (AUTH-INT-01) | `AddressBook` | **Real**: `httpAddressBook(AUTH_URL, INTERNAL_API_KEY)`, sending `X-Internal-Key` and forwarding the user's own token |
 
 The **stub payment gateway** picks its answer from the payment token's text (from `test_data/25_test_inputs_payment_gateway_mock.csv`, on the `test-data` branch):
 
@@ -87,34 +69,38 @@ The **stub payment gateway** picks its answer from the payment token's text (fro
 | `invalid` | `422 PAYMENT_TOKEN_INVALID` | -- |
 | `unavailable` | `502 PAYMENT_GATEWAY_UNAVAILABLE` | `502` |
 | `decline_insufficient_funds` / `decline_expired` / `decline_do_not_honor` / `decline` | OK | `402 PAYMENT_DECLINED`, category `INSUFFICIENT_FUNDS` / `CARD_EXPIRED` / `DO_NOT_HONOR` / `OTHER` |
-| `timeout` | OK | `504 PAYMENT_GATEWAY_TIMEOUT` after `PAYMENT_GATEWAY_TIMEOUT_MS` |
+| `timeout` | OK | `504 PAYMENT_GATEWAY_TIMEOUT` after `PAYMENT_GATEWAY_TIMEOUT_MS`; the attempt is voided |
 | `mastercard` | OK, Mastercard ending 5454 | authorized |
+| `wallet` | OK, no brand or last4 (`null`) | authorized |
 | anything else (e.g. `tok_visa`) | OK, Visa ending 4242 | authorized |
-
-The **stub address validator** treats a `line1` containing `Unreachable` as an outage (the step succeeds with `addressValidation: UNVERIFIED`) and one containing `Undeliverable` as `422 ADDRESS_UNDELIVERABLE`. Otherwise it upper-cases the region and postal code, answering `NORMALIZED` if that changed anything and `VERIFIED` if not.
 
 ## Configuration
 | Variable | Default | |
 |---|---|---|
-| `JWT_PUBLIC_KEY` | unset | PEM public key for the Auth Service's RS256 access tokens. When set, only RS256 tokens with `iss: freshcart-auth-service` and `token_type: access` are accepted. |
-| `JWT_SECRET` | unset | Used only when `JWT_PUBLIC_KEY` is unset: HS256 secret, matching the Cart Service's dev setup. With neither set, every bearer token gets `401` (guests still work). |
+| `CHECKOUT_DB_URL` | unset | The service's own connection string; when unset, the `PG*` variables are used. Either way `search_path` is set to `checkout`. |
+| `PGHOST`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` | required unless `CHECKOUT_DB_URL` is set | Database connection (`PGPORT` defaults to 5432). The dev container gets them from `.devcontainer/.env`. |
+| `JWT_PUBLIC_KEY` | required | PEM public key for the Auth Service's RS256 access tokens, used by the shared verifier (SDD §4.5.2): only RS256 tokens with an unexpired `exp`, `iss: freshcart-auth-service`, `token_type: access`, and `sub`/`email`/`email_verified` claims are accepted; any other bearer token gets `401 UNAUTHORIZED`. |
+| `INTERNAL_API_KEY` | required | The shared `X-Internal-Key` sent on internal calls (AUTH-INT-01, CART-INT-01) and required on CHK-INT-01. Must match the other services'. |
 | `AUTH_URL` | `http://localhost:3001` | Where AUTH-INT-01 lives |
+| `CART_URL` | `http://localhost:3003` | Where CART-INT-01 lives |
 | `CHECKOUT_SESSION_TTL_SECONDS` | `1800` | |
 | `PAYMENT_METHODS_ENABLED` | `CARD,DIGITAL_WALLET` | |
 | `TAX_RATE` | `0.08` | Fraction of the subtotal, rounded half-up to the cent |
 | `SHIPPING_FEE` | `5.00` | Flat fee per order |
 | `STORE_CURRENCY` | `USD` | |
-| `PAYMENT_GATEWAY_TIMEOUT_MS` | `10000` | |
-| `ADDRESS_VALIDATION_TIMEOUT_MS` | `3000` | ICD v1.0 only; address validation is withdrawn in v1.2 (§5.7) |
+| `PAYMENT_GATEWAY_TIMEOUT_MS` | `10000` | Bound on every gateway call (describe, authorize, void) |
+| `PAYMENT_GATEWAY_CB_FAILURES` | `5` | Gateway failures or timeouts within the window that open the circuit breaker |
+| `PAYMENT_GATEWAY_CB_WINDOW_MS` | `60000` | The window those failures are counted in |
+| `PAYMENT_GATEWAY_CB_OPEN_MS` | `30000` | How long the breaker stays open (calls fail fast with `502`) before one trial call is let through |
 
-A malformed value stops the service at startup. The tables are `checkout_sessions`, `orders`, `order_items`, `order_status_history`, `payments`, and `idempotency_keys` in `.devcontainer/initdb.sql`; checkout also reads and updates `carts`, `cart_items`, and `products` inside the order transaction.
+A missing required value or a malformed one stops the service at startup; `npm run keys:generate` writes `JWT_PUBLIC_KEY` and `INTERNAL_API_KEY` to `services/checkout/.env`. The service owns the `checkout` schema (Checkout ICD §5.2): `checkout_sessions`, `order_shipping_addresses`, `orders`, `order_items`, `order_status_history`, `payments`, and `idempotency_keys`, created by its migrations in `migrations/` (`001_create_checkout_tables`, `002_checkout_session_source_address`). The service applies its own pending migrations at startup before it listens (versions in `checkout.schema_migrations`); `npm run db:migrate` applies them on demand. Its connection (`CHECKOUT_DB_URL`, else the `PG*` variables) has `search_path` = `checkout`; inside the order transaction it also reads and updates `cart.carts`, `cart.cart_items`, and `search.products` (and, when an order is cancelled, `search.products` again), always schema-qualified, whose tables the Cart and Product Search services' own migrations create.
 
 ## Trying it out
-Needs only Checkout and the database (Cart is handy for filling a cart, but you can also use the sample data directly).
+Needs the database, Checkout, the Cart Service (CART-INT-01), and Product Search (which the Cart Service calls); Auth too for registered users.
 
-1. `npm run db:reset` -- loads the checkout tables into `devdb`.
-2. Create `services/checkout/.env` with `JWT_SECRET=dev-secret` (the same secret as `services/cart/.env`), then `npm run dev:checkout`.
-3. Fill a cart through the Cart Service (see `services/cart/README.md`), keeping its `$TOKEN` (guest) or `$USER42` (registered). Then, for a guest:
+1. `npm run db:reset` -- recreates `devdb` with every service's tables (including the checkout schema) and the sample catalog.
+2. `npm run keys:generate` (once; writes `services/checkout/.env`), then start Product Search, Cart, and `npm run dev:checkout`.
+3. Fill a cart through the Cart Service (see `services/cart/README.md`), keeping its `$TOKEN` (guest) or `$ALICE` (registered, an access token from the Auth Service). Then, for a guest:
 
 ```bash
 G=(-H "X-Cart-Session-Token: $TOKEN" -H 'Content-Type: application/json')
@@ -124,29 +110,47 @@ SV=$(curl -s "${G[@]}" localhost:3004/checkout/summary | jq -r .summaryVersion)
 curl -si "${G[@]}" -H "Idempotency-Key: $(node -e 'console.log(crypto.randomUUID())')" localhost:3004/checkout/confirm -d "{\"summaryVersion\":\"$SV\"}"
 ```
 
-Use `tok_decline_insufficient_funds` or `tok_timeout` as the payment token to see a declined or timed-out payment roll back.
+Use `tok_decline_insufficient_funds` or `tok_timeout` as the payment token to see a declined or timed-out payment roll back (`curl -si` shows the `Server-Timing` header).
 
-## For registered USER42:
-curl -s "${USER42[@]}" localhost:3004/checkout/address -d '{"address":{"line1":"12 Orchard Lane","city":"Springfield","region":"IL","postalCode":"62704","country":"US"},"contactEmail":"guest@example.com"}' | jq
-curl -s "${USER42[@]}" localhost:3004/checkout/payment-method -d '{"method":"CARD","paymentToken":"tok_visa"}' | jq
-SV=$(curl -s "${USER42[@]}" localhost:3004/checkout/summary | jq -r .summaryVersion)
-curl -si "${G[@]}" -H "Idempotency-Key: $(node -e 'console.log(crypto.randomUUID())')" localhost:3004/checkout/confirm -d "{\"summaryVersion\":\"$SV\"}"
+These commands call the service directly on port 3004. To go through the API Gateway instead, which routes `/checkout/*` and `/orders/*`, start it with `npm run dev:gateway` and replace `localhost:3004` with `localhost:3000` (or `localhost:8080` when the whole stack runs under `npm run integrate`). CHK-INT-01 below is internal and is never routed by the Gateway, so it is always called on the service's own port.
 
-## Fetching order
-curl -s "${USER42[@]}" localhost:3004/orders | jq                  # order history
-curl -s "${USER42[@]}" localhost:3004/orders/$ORDER | jq           # full detail, with statusHistory
-curl -s "${USER42[@]}" localhost:3004/orders/$ORDER/status | jq    # just the current status
+For a registered user (no `contactEmail`: the token's email is used; a `savedAddressId` from `GET /auth/addresses` works in place of `address`):
 
+```bash
+A=(-H "Authorization: Bearer $ALICE" -H 'Content-Type: application/json')
+curl -s "${A[@]}" localhost:3004/checkout/address -d '{"address":{"line1":"12 Orchard Lane","city":"Springfield","region":"IL","postalCode":"62704","country":"US"}}' | jq
+curl -s "${A[@]}" localhost:3004/checkout/payment-method -d '{"method":"CARD","paymentToken":"tok_visa"}' | jq
+SV=$(curl -s "${A[@]}" localhost:3004/checkout/summary | jq -r .summaryVersion)
+ORDER=$(curl -s "${A[@]}" -H "Idempotency-Key: $(node -e 'console.log(crypto.randomUUID())')" localhost:3004/checkout/confirm -d "{\"summaryVersion\":\"$SV\"}" | jq -r .orderId)
+```
+
+Then the order endpoints (registered users only):
+
+```bash
+curl -s "${A[@]}" localhost:3004/orders | jq                  # order history
+curl -s "${A[@]}" localhost:3004/orders/$ORDER | jq           # full detail, with statusHistory
+curl -s "${A[@]}" localhost:3004/orders/$ORDER/status | jq    # just the current status
+```
+
+Move the order through its lifecycle as fulfilment tooling would (CHK-INT-01; `$INTERNAL_API_KEY` from `services/checkout/.env`):
+
+```bash
+K=(-H "X-Internal-Key: $INTERNAL_API_KEY" -H 'Content-Type: application/json')
+curl -s "${K[@]}" localhost:3004/internal/orders/$ORDER/status -d '{"newStatus":"PROCESSING"}' | jq
+curl -s "${K[@]}" localhost:3004/internal/orders/$ORDER/status -d '{"newStatus":"CANCELLED","reason":"Customer request"}' | jq   # voids and restores stock
+```
 
 ## Tests
-`npm test -w @ecommerce/checkout`. The database tests run the real SQL from `initdb.sql` against [PGlite](https://pglite.dev) (PostgreSQL compiled to WebAssembly, in-process), so they need no Postgres server. Test names cite the STP v1.1 test case they cover (e.g. `TC-CHK-016`).
+`npm test -w @ecommerce/checkout`. The database tests apply the checkout, cart, and search migrations and run the real SQL against [PGlite](https://pglite.dev) (PostgreSQL compiled to WebAssembly, in-process), so they need no Postgres server. PGlite has one connection, so the test database lets one transaction hold it at a time while requests still run concurrently, which is how the concurrent-confirmation tests (TC-CHK-017, TC-CHK-020) race two orders through the cart re-check and authorization before their transactions run one after the other. CART-INT-01 is served by a fake Cart Service (`fakeCartService` in `test/helpers.ts`) that answers from the same database, reached through the real `httpCartReader`. Test names cite the STP v1.1 test case they cover (e.g. `TC-CHK-016`).
 
 | File | Covers |
 |---|---|
-| `test/checkout.test.ts` | Steps 1–3: identification, address validation, step order, expiry, payment-method handling |
-| `test/confirm.test.ts` | Order placement, every rollback path, idempotency |
+| `test/checkout.test.ts` | Steps 1–3: identification, address validation (local only), saved addresses, step order, expiry, payment-method handling |
+| `test/confirm.test.ts` | Order placement, authorization-before-transaction ordering, a failure injected at each transaction step, every rollback and void path, concurrent confirmations, notifications, idempotency |
+| `test/internal.test.ts` | CHK-INT-01: internal key, validation, Table 6-6 transitions, cancellation (void, VOIDED payment, inventory restore), failed voids, status emails |
 | `test/orders.test.ts` | Order history, detail, status, ownership (IDOR) |
-| `test/units.test.ts` | Money math, config parsing, gateway timeout/circuit breaker, AUTH-INT-01 client |
+| `test/units.test.ts` | Money math, config parsing, payment adapter stub, gateway timeout/circuit breaker, notifier stub, AUTH-INT-01 and CART-INT-01 clients |
+| `test/schema.test.ts` | The checkout schema built by the migrations |
 | `test/app.test.ts` | Health endpoints, error envelope |
 
 ## Commands (from the repo root)

@@ -1,8 +1,4 @@
-import type { NextFunction, Request, Response } from 'express';
-
 import { ApiError } from '@ecommerce/shared';
-
-import { isDatabaseUnavailable } from './db.ts';
 
 // No SRS functional requirement; structured error responses per SRS v1.2
 // (docs/srs.md) §3.6.1.
@@ -10,26 +6,26 @@ import { isDatabaseUnavailable } from './db.ts';
 // Service ICD v1.2 (docs/icd/checkout-order-service.md).
 //
 // Constructors for the Error Code Catalog (ICD v1.2 §7, Table 7-1), so routes
-// read as `throw cartEmpty()` and the status and code always agree.
-// ICD v1.2 gaps: v1.2 adds 502 DEPENDENCY_UNAVAILABLE (Cart or Auth Service
-// unreachable) and, for CHK-INT-01 only, 404 ORDER_NOT_FOUND and 409
-// INVALID_STATUS_TRANSITION. None of these is raised yet; an unreachable Auth
-// Service currently returns 503 SERVICE_UNAVAILABLE.
+// read as `throw cartEmpty()`. The HTTP status comes from the shared
+// ERROR_STATUS map, and the shared errorHandler (@ecommerce/shared) renders
+// the envelope, including 503 SERVICE_UNAVAILABLE when the database is
+// unreachable (§8.1, TC-INT-006). 404 ORDER_NOT_FOUND and 409
+// INVALID_STATUS_TRANSITION belong to CHK-INT-01 (§5.9).
 
 export function validationError(message: string, field?: string): ApiError {
-  return new ApiError(400, 'VALIDATION_ERROR', message, field ? { field } : {});
+  return new ApiError('VALIDATION_ERROR', message, field ? { field } : {});
 }
 
 export function unauthorized(message = 'Authentication required.'): ApiError {
-  return new ApiError(401, 'UNAUTHORIZED', message);
+  return new ApiError('UNAUTHORIZED', message);
 }
 
 export function forbidden(): ApiError {
-  return new ApiError(403, 'FORBIDDEN', 'Access denied.');
+  return new ApiError('FORBIDDEN', 'Access denied.');
 }
 
 export function cartEmpty(): ApiError {
-  return new ApiError(409, 'CART_EMPTY', 'Your cart is empty.');
+  return new ApiError('CART_EMPTY', 'Your cart is empty.');
 }
 
 /** §4.2 Ordering: details.requiredStep names the step that must be completed first. */
@@ -39,44 +35,41 @@ export function stepOutOfOrder(requiredStep: 'ADDRESS' | 'PAYMENT' | 'REVIEW'): 
     PAYMENT: 'Complete the payment step first.',
     REVIEW: 'Review your order before confirming.',
   }[requiredStep];
-  return new ApiError(409, 'CHECKOUT_STEP_OUT_OF_ORDER', message, { requiredStep });
+  return new ApiError('CHECKOUT_STEP_OUT_OF_ORDER', message, { requiredStep });
 }
 
 export function sessionExpired(): ApiError {
-  return new ApiError(410, 'CHECKOUT_SESSION_EXPIRED', 'Your checkout session has expired.');
+  return new ApiError('CHECKOUT_SESSION_EXPIRED', 'Your checkout session has expired.');
+}
+
+export function summaryStale(): ApiError {
+  return new ApiError('SUMMARY_STALE', 'Your order changed since you reviewed it. Please review again.');
+}
+
+export function insufficientInventory(productIds: string[]): ApiError {
+  return new ApiError('INSUFFICIENT_INVENTORY', 'Some items are no longer available in the requested quantity.', {
+    productIds,
+  });
 }
 
 export function cartAlreadyConverted(): ApiError {
-  return new ApiError(409, 'CART_ALREADY_CONVERTED', 'This cart has already been ordered.');
+  return new ApiError('CART_ALREADY_CONVERTED', 'This cart has already been ordered.');
 }
 
-export function serviceUnavailable(): ApiError {
-  return new ApiError(503, 'SERVICE_UNAVAILABLE', 'Service temporarily unavailable.');
+/** §5.3, §5.4, §8.1: the Cart or Auth Service could not be reached or answered unexpectedly. */
+export function dependencyUnavailable(): ApiError {
+  return new ApiError('DEPENDENCY_UNAVAILABLE', 'A required service is temporarily unavailable.');
 }
 
-/**
- * Register last. ICD v1.2 §7: renders the uniform error envelope
- * { error: { code, message, details } } (SDD §5.4), always with a details
- * object. Internal details (stack traces, raw database text, raw gateway
- * responses) are never included, and neither is the request body, which may
- * hold payment fields (§9.2).
- */
-export function checkoutErrorHandler(err: unknown, _req: Request, res: Response, _next: NextFunction): void {
-  if ((err as { type?: unknown } | null)?.type === 'entity.parse.failed') {
-    err = validationError('Request body must be valid JSON.');
-  }
-  if (err instanceof ApiError) {
-    res.status(err.status).json({ error: { code: err.code, message: err.message, details: err.details ?? {} } });
-    return;
-  }
-  if (isDatabaseUnavailable(err)) {
-    // Table 7-1 503 SERVICE_UNAVAILABLE, §8.1: the database is temporarily
-    // unreachable; the request made no change and may be retried (TC-INT-006).
-    console.error('database unavailable:', (err as Error).message);
-    const { code, message, details } = serviceUnavailable();
-    res.status(503).json({ error: { code, message, details: details ?? {} } });
-    return;
-  }
-  console.error('Unhandled error:', err);
-  res.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'Something went wrong.', details: {} } });
+/** CHK-INT-01 (§5.9): no order with the given identifier exists. */
+export function orderNotFound(): ApiError {
+  return new ApiError('ORDER_NOT_FOUND', 'Order not found.');
+}
+
+/** CHK-INT-01 (§5.9, Table 6-6): the transition is not permitted. */
+export function invalidStatusTransition(currentStatus: string, newStatus: string): ApiError {
+  return new ApiError('INVALID_STATUS_TRANSITION', `Cannot transition from ${currentStatus} to ${newStatus}.`, {
+    currentStatus,
+    newStatus,
+  });
 }

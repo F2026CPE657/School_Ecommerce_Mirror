@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto';
 
 import { beforeAll, describe, expect, it } from 'vitest';
 
-import { withTransaction } from '../src/db.ts';
+import { withTransaction } from '@ecommerce/shared';
+
 import { insertOrder, insertPayment } from '../src/order-store.ts';
 import type { OrderStatus } from '../src/order-store.ts';
-import { ADDRESS, buildApp, createTestDb, get, guest, seedGuestCart, seedProduct, user } from './helpers.ts';
+import { ADDRESS, buildApp, createTestDb, get, guest, seedGuestCart, seedProduct, user, userUuid } from './helpers.ts';
 import type { TestDb } from './helpers.ts';
 
 // Order history, order detail, and order status endpoints. Traces to STP v1.1
@@ -30,9 +31,8 @@ async function seedOrder(
   await withTransaction(db, async (tx) => {
     await insertOrder(tx, {
       orderId,
-      userId,
-      cartId: randomUUID(),
-      contactEmail: null,
+      userId: userId === null ? null : userUuid(userId),
+      contactEmail: 'customer@example.com',
       totals: { subtotal: '9.98', tax: '0.80', shippingFee: '5.00', total: '15.78', currency: 'USD' },
       shippingAddress: { ...ADDRESS, line2: null },
       items: [{ productId: randomUUID(), name: 'Organic Bananas (1 lb)', quantity, unitPrice: '4.99', lineTotal: '9.98' }],
@@ -42,9 +42,8 @@ async function seedOrder(
       gatewayReference: 'gw_test',
       method: { method: 'CARD', brand: 'VISA', last4: '4242' },
       amount: '15.78',
-      currency: 'USD',
     });
-    await tx.query('UPDATE orders SET created_at = $2, status = $3, status_updated_at = $2 WHERE id = $1', [
+    await tx.query('UPDATE orders SET created_at = $2, status = $3, updated_at = $2 WHERE id = $1', [
       orderId,
       createdAt,
       status,
@@ -142,9 +141,11 @@ describe('GET /orders/{orderId} (CHK-EXT-07)', () => {
   // snapshot, payment summary, status history).
   it('returns the full order with prices as paid and its status history (FR-1.21; TC-ACC-033)', async () => {
     const orderId = await seedOrder('detail-user');
-    await db.query(`INSERT INTO order_status_history (order_id, status, changed_at) VALUES ($1, 'PROCESSING', now() + interval '1 hour')`, [
-      orderId,
-    ]);
+    await db.query(
+      `INSERT INTO order_status_history (order_id, from_status, to_status, changed_at)
+       VALUES ($1, 'PLACED', 'PROCESSING', now() + interval '1 hour')`,
+      [orderId],
+    );
 
     const res = await get(buildApp(db).app, `/orders/${orderId}`, user('detail-user'));
 
@@ -166,7 +167,7 @@ describe('GET /orders/{orderId} (CHK-EXT-07)', () => {
     const productId = await seedProduct(db, { price: '4.99' });
     const orderId = await seedOrder('price-user');
     await db.query(`UPDATE order_items SET product_id = $2 WHERE order_id = $1`, [orderId, productId]);
-    await db.query(`UPDATE products SET price = 9.99 WHERE id = $1`, [productId]);
+    await db.query(`UPDATE search.products SET price = 9.99 WHERE id = $1`, [productId]);
 
     const res = await get(buildApp(db).app, `/orders/${orderId}`, user('price-user'));
 
@@ -190,12 +191,18 @@ describe('GET /orders/{orderId} (CHK-EXT-07)', () => {
     expect(others.body.error).toEqual({ code: 'FORBIDDEN', message: 'Access denied.', details: {} });
   });
 
-  // A non-UUID orderId returns 400. Not an STP v1.1 test case.
-  it('rejects an orderId that is not a UUID with 400', async () => {
-    const res = await get(buildApp(db).app, '/orders/42', user('any'));
+  // STP TC-SEC-006 (SRS §3.6.3): Verify ... that owner-scoped resources
+  // return the same 403 FORBIDDEN whether they belong to someone else or do
+  // not exist. (partial: a malformed orderId gets that same 403, ICD §9.3)
+  it.each(['/orders/42', '/orders/42/status'])('answers a malformed orderId on %s with the same 403 (ICD §9.3; TC-SEC-006)', async (path) => {
+    const orderId = await seedOrder('malformed-owner');
+    const { app } = buildApp(db);
 
-    expect(res.status).toBe(400);
-    expect(res.body.error.details).toEqual({ field: 'orderId' });
+    const malformed = await get(app, path, user('malformed-owner'));
+    const others = await get(app, path.replace('42', orderId), user('malformed-intruder'));
+
+    expect(malformed.status).toBe(403);
+    expect(malformed.body).toEqual(others.body);
   });
 
   // STP TC-SEC-007 (SRS §3.6.3): Verify unauthenticated requests to protected
@@ -222,17 +229,28 @@ describe('GET /orders/{orderId}/status (CHK-EXT-08)', () => {
     expect(res.body).toEqual({ orderId, status: 'SHIPPED', statusUpdatedAt: expect.any(String) });
   });
 
-  // STP TC-CHK-023 (FR-4.15): Verify ... that another user's ... order returns
-  // 403 FORBIDDEN. (partial: another user's order; nonexistent order and 401
-  // are not checked here)
+  // STP TC-CHK-023 (FR-4.15): Verify ... that another user's or a nonexistent
+  // order returns 403 FORBIDDEN, and that an unauthenticated request returns
+  // 401. (partial: the refusals; the owner's view is the test above)
   //
   // STP TC-SEC-006 (SRS §3.6.3): Verify a user cannot access another user's
   // ... orders. (partial: GET /orders/{orderId}/status)
-  it("returns 403 for someone else's order (TC-SEC-006)", async () => {
+  //
+  // STP TC-SEC-007 (SRS §3.6.3): Verify unauthenticated requests to protected
+  // endpoints return 401 with no data disclosed. (partial: GET
+  // /orders/{orderId}/status)
+  it("returns 403 for someone else's or a missing order and 401 without a token (FR-4.15; TC-CHK-023, TC-SEC-006)", async () => {
     const orderId = await seedOrder('status-owner');
+    const { app } = buildApp(db);
 
-    const res = await get(buildApp(db).app, `/orders/${orderId}/status`, user('status-intruder'));
+    const others = await get(app, `/orders/${orderId}/status`, user('status-intruder'));
+    const missing = await get(app, `/orders/${randomUUID()}/status`, user('status-intruder'));
+    const anonymous = await get(app, `/orders/${orderId}/status`, {});
 
-    expect(res.status).toBe(403);
+    expect(others.status).toBe(403);
+    expect(missing.status).toBe(403);
+    expect(missing.body).toEqual(others.body);
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.body.error.code).toBe('UNAUTHORIZED');
   });
 });

@@ -1,7 +1,7 @@
 // Order history and status routes. Implements SRS v1.2 (docs/srs.md)
-// FR-1.20, FR-1.21 (list and view past orders), FR-4.14 (partial: status is
-// reported, never updated), FR-4.15 (view order status), and §3.6.3 owner-only
-// access.
+// FR-1.20, FR-1.21 (list and view past orders), FR-4.14 (status reported;
+// transitions are applied by CHK-INT-01, internal.ts), FR-4.15 (view order
+// status), and §3.6.3 owner-only access.
 // "ICD" and bare § and Table references here are to the Checkout/Order
 // Service ICD v1.2 (docs/icd/checkout-order-service.md); TC numbers are STP
 // v1.1. Each "Traces to" line mirrors that endpoint's ICD Traces To row.
@@ -33,7 +33,7 @@ export function createOrdersRouter(db: Db, tokens: TokenConfig): Router {
 
   // ---------------------------------------------------------------------------
   // CHK-EXT-06  GET /orders — List Order History
-  // Traces to: FR-1.20 (ICD v1.2 §5.1); TC-ACC-032, TC-SEC-007
+  // Traces to: FR-1.20 (ICD v1.2 §5.1); TC-ACC-032, TC-SEC-006, TC-SEC-007
   //
   // Returns a paginated list of every order placed by the authenticated user
   // (FR-1.20), newest first, optionally filtered by status. Only orders whose
@@ -54,14 +54,14 @@ export function createOrdersRouter(db: Db, tokens: TokenConfig): Router {
 
   // ---------------------------------------------------------------------------
   // CHK-EXT-07  GET /orders/{orderId} — Retrieve Order Detail
-  // Traces to: FR-1.21 (ICD v1.2 §5.1); TC-ACC-033, TC-SEC-006
+  // Traces to: FR-1.21 (ICD v1.2 §5.1); TC-ACC-033, TC-SEC-006, TC-SEC-007
   //
   // Returns the full detail of one past order (FR-1.21): its items with
   // immutable unit prices (SRS §3.4, TC-DB-004), totals, shipping address
   // snapshot, masked payment description, current status, and status
-  // history. §9.3: an order that doesn't exist and an order owned by another
-  // user both return the same 403 FORBIDDEN, so the endpoint can't be used to
-  // discover other customers' orders.
+  // history. §9.3: a malformed orderId, an order that doesn't exist, and an
+  // order owned by another user all return the same 403 FORBIDDEN, so the
+  // endpoint can't be used to discover other customers' orders.
   // ---------------------------------------------------------------------------
   router.get('/orders/:orderId', async (req: Request<{ orderId: string }>, res: Response) => {
     const identity = identify(req, tokens, { allowGuest: false });
@@ -75,11 +75,8 @@ export function createOrdersRouter(db: Db, tokens: TokenConfig): Router {
 
   // ---------------------------------------------------------------------------
   // CHK-EXT-08  GET /orders/{orderId}/status — Retrieve Order Status
-  // Traces to: FR-4.14, FR-4.15 (ICD v1.2 §5.1); TC-CHK-021, TC-CHK-023,
-  //   TC-SEC-006
-  //
-  // FR-4.14 (partial: no code updates the status; CHK-INT-01, which
-  // TC-CHK-021 exercises, is missing). This route itself is TC-CHK-023.
+  // Traces to: FR-4.14, FR-4.15 (ICD v1.2 §5.1); TC-CHK-023, TC-SEC-006,
+  //   TC-SEC-007
   //
   // Returns only the order's current lifecycle status (FR-4.14, Table 6-6)
   // for display on the registered user's account dashboard (FR-4.15). A
