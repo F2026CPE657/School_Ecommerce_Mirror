@@ -26,11 +26,14 @@ describe('health endpoints', () => {
   });
 });
 
-// Checks an unknown route returns 404. Not an STP v1.1 test case.
+// Checks an unknown route returns the 404 RESOURCE_NOT_FOUND envelope. Not an STP v1.1 test case.
 describe('unknown routes', () => {
-  it('returns 404', async () => {
+  it('returns the 404 RESOURCE_NOT_FOUND envelope', async () => {
     const res = await request(createApp(dbUp())).get('/nope');
 
     expect(res.status).toBe(404);
+    expect(res.body).toEqual({
+      error: { code: 'RESOURCE_NOT_FOUND', message: 'The requested resource does not exist.', details: {} },
+    });
   });
 });
