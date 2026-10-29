@@ -22,6 +22,7 @@ Date: October 11, 2026
 |----|----|----|----|
 | 1.0 | 2026-09-07 | Quality Assurance / Test Team | Initial draft, derived from FreshCart SRS v1.0. |
 | 1.1 | 2026-10-11 | Quality Assurance / Test Team | Re-baselined on SRS v1.2, SDD v1.2, and ICDs v1.2: microservices architecture with payment and email stubs; address validation and the 500-user / 100,000-SKU targets removed; test cases rewritten and renumbered so every FR has at least one test case (seven for the FR-1.4 password policy); new interface, database, performance, security, reliability, maintainability, and portability test cases; traceability matrix regenerated. |
+| 1.1 (amended) | 2026-10-26 | Development Team | Conformance amendments: Gateway test item and risk/assumption text describe routing, TLS, and rate limiting as built (§2, §9.2, §12); TC-SRCH-008 images are zero or more, malformed id 404; TC-SRCH-010 page beyond totalPages returns 200 with an empty list; TC-CART-004 expects 200 with the updated cart (no longer 204); TC-CHK-006 guest savedAddressId → 400 VALIDATION_ERROR; TC-CHK-016 failed attempts are not stored for replay; TC-CHK-021 CHK-INT-01 200 body, 409 INVALID_STATUS_TRANSITION, 400 VALIDATION_ERROR for other targets incl. PLACED; TC-INT-005 shared RS256 verifier (non-RS256/wrong issuer rejected); TC-INT-007 aggregation at GET /health/services, Gateway /ready independent of the database; TC-INT-008 404 through the Gateway, 401 UNAUTHORIZED on missing/wrong X-Internal-Key, PCAT-INT-01 and CHK-INT-01 key-only. Stage E: §9.1 client-facing tests run through the Gateway at http://localhost:8080 (routing is built) and TLS test cases require a configured certificate (npm run certs:generate). |
 
 ## Table of Contents
 
@@ -127,7 +128,7 @@ Testing is performed primarily at the API/service level, since the SRS (Section 
 
 The following items, all derived from the FreshCart SRS, constitute the objects under test in this plan:
 
-- API Gateway: request routing (designed; not yet built per SDD §2.3) and aggregated /health and /ready reporting — SDD §4.5.1.
+- API Gateway: request routing, TLS termination, per-IP rate limiting, and aggregated health reporting (GET /health/services) — SDD §4.5.1.
 
 - Auth Service: registration, verification, login, lockout, token issuance and refresh, logout, password reset, profile, and saved addresses — SRS §3.2.1; Auth Service ICD.
 
@@ -137,7 +138,7 @@ The following items, all derived from the FreshCart SRS, constitute the objects 
 
 - Checkout/Order Service: multi-step checkout, payment authorization and void, order placement, order history, status tracking, and cancellation — SRS §3.2.4; Checkout/Order Service ICD.
 
-- Internal service-to-service interfaces (AUTH-INT-01, CART-INT-01, CART-INT-02, PCAT-INT-01, CHK-INT-01) and the shared JWT verification library — SDD §3.3, §4.5.2.
+- Internal service-to-service interfaces (AUTH-INT-01, CART-INT-01, CART-INT-02, PCAT-INT-01, CHK-INT-01) and the shared JWT verification and X-Internal-Key libraries — SDD §3.3, §4.5.2.
 
 - PostgreSQL data layer: one schema per service, migrations, and the direct cross-schema writes made by Checkout's order-placement and order-cancellation transactions — SRS §3.4, §3.5; SDD §3.3, §3.4.
 
@@ -251,13 +252,13 @@ A feature area (e.g., Shopping Cart, Checkout) is considered ready for release w
 
 ## 9.1 Software / Infrastructure
 
-- Every FreshCart service (API Gateway, Auth, Product Search, Cart, Checkout/Order) in its own container built from the shared Dockerfile, plus the PostgreSQL container, started by npm run integrate against a freshly initialized database (SDD §2.3). Until Gateway routing is built, client-facing tests call each service directly on its own port; once it is built, they run through the Gateway at localhost:8080.
+- Every FreshCart service (API Gateway, Auth, Product Search, Cart, Checkout/Order) in its own container built from the shared Dockerfile, plus the PostgreSQL container, started by npm run integrate against a freshly initialized database (SDD §2.3). The Gateway routes every client-facing endpoint, so client-facing and end-to-end tests run through it at http://localhost:8080 (plain HTTP unless TLS_CERT_PATH and TLS_KEY_PATH are set; SDD §4.5.1); service-level tests may also call each service directly on its own development port.
 
 - A dedicated staging environment, network-isolated from production, sized to be representative of production for SRS §3.3 performance testing.
 
 - Payment-gateway and email stubs with test controls for injecting declines, timeouts, lost responses, and outages, and for inspecting the calls and messages they recorded; all configuration, including per-developer signing keys (npm run keys:generate), is supplied via environment variables per SRS §3.5, never hard-coded.
 
-- HTTPS/TLS termination configured consistently with the production communications interface (SRS §3.1.4).
+- HTTPS/TLS termination configured consistently with the production communications interface (SRS §3.1.4): the Gateway serves TLS 1.2+ when given a certificate (a self-signed one from npm run certs:generate in test environments); TLS-dependent test cases (e.g., TC-SEC-003) require it to be configured.
 
 - Test data management tooling capable of generating and resetting a synthetic catalog large enough to exercise category hierarchies, multi-criteria filtering, sorting, and pagination across many pages.
 
@@ -267,7 +268,7 @@ A feature area (e.g., Shopping Cart, Checkout) is considered ready for release w
 
 - The staging environment's compute resources are assumed to be representative of production for the purpose of the performance targets in SRS §3.3; if staging capacity differs materially, performance results will be scaled and documented accordingly.
 
-- Because Gateway routing is not yet built, client-facing results obtained by calling services directly must be re-confirmed through the Gateway once routing exists; extended environment outages are handled per the suspension criteria in Section 7.
+- Client-facing results obtained by calling services directly on their development ports must be re-confirmed through the Gateway, which routes every client-facing endpoint (SDD §4.5.1); extended environment outages are handled per the suspension criteria in Section 7.
 
 # 10. Test Schedule
 
@@ -302,7 +303,7 @@ Dates are not fixed in this draft pending confirmation of the overall project sc
 |----|----|----|----|
 | The payment-gateway and email stubs behave differently from the real providers that later replace them. | Medium | High | Keep stub behavior aligned with the adapter contracts in the ICDs; re-run the integration subset (Section 13.5) against each real provider before it is enabled. |
 | Staging environment does not accurately represent production capacity, skewing performance results (SRS §3.3). | Medium | Medium | Document environment sizing differences; scale results proportionally; re-validate key performance tests against production-equivalent infrastructure before final sign-off. |
-| API Gateway routing is not yet built (SDD §2.3), so client-facing tests initially bypass the Gateway. | High | Medium | Run client-facing tests directly against each service, parameterize the base URL, and re-run the full functional suite through the Gateway once routing exists. |
+| Client-facing tests run directly against a service bypass Gateway behavior (routing, header forwarding, TLS, rate limiting) and may miss defects in it (SDD §4.5.1). | Medium | Medium | Parameterize the base URL and run the full functional suite through the Gateway as well as directly against each service. |
 | Schedule compression reduces available time for non-functional (security/performance) testing. | Medium | High | Treat security and performance test cases as fixed-priority exit criteria (Section 6) that cannot be waived without documented stakeholder risk acceptance. |
 
 # 13. Test Case Specifications
@@ -363,9 +364,9 @@ Verifies text search, fuzzy matching, category navigation, multi-criteria filter
 | TC-SRCH-005 | FR-2.3 | Verify filtering by a parent category also returns products in its descendant categories. | Functional | Medium |
 | TC-SRCH-006 | FR-2.4 | Verify category, price range, and brand filters can be applied together and are combined with logical AND. | Functional | High |
 | TC-SRCH-007 | FR-2.4 | Verify priceMin greater than priceMax, or a malformed category id, returns 400 VALIDATION_ERROR. | Functional / Negative | Low |
-| TC-SRCH-008 | FR-2.5 | Verify the product detail view returns name, description, price, brand, one or more images in sort order, and availability; an unknown id returns 404. | Functional | High |
+| TC-SRCH-008 | FR-2.5 | Verify the product detail view returns name, description, price, brand, its images (zero or more) in sort order, and availability; an unknown or malformed id returns 404. | Functional | High |
 | TC-SRCH-009 | FR-2.6 | Verify search and browse results are paginated with the page, pageSize, totalItems, and totalPages envelope. | Functional | Medium |
-| TC-SRCH-010 | FR-2.7 | Verify subsequent pages can be requested, contain no overlapping or missing items, and that a page beyond totalPages returns an empty list. | Functional | Medium |
+| TC-SRCH-010 | FR-2.7 | Verify subsequent pages can be requested, contain no overlapping or missing items, and that a page beyond totalPages returns 200 with an empty list. | Functional | Medium |
 | TC-SRCH-011 | FR-2.8 | Verify pageSize from 1 to 100 is honored and that 0 or 101 returns 400 VALIDATION_ERROR. | Functional / Boundary | Medium |
 | TC-SRCH-012 | FR-2.9 | Verify featured products are returned independently of any search or filter, with limit honored from 1 to 50 and rejected outside that range. | Functional | Low |
 | TC-SRCH-013 | FR-2.10 | Verify sort = price_asc, price_desc, name_asc, and name_desc order results correctly, including across page boundaries. | Functional | Medium |
@@ -382,7 +383,7 @@ Verifies add, remove, and adjust operations, real-time pricing, authenticated an
 | TC-CART-001 | FR-3.1 | Verify a product can be added in a specified quantity and that its current price is captured as the line's unit_price_snapshot (201). | Functional | High |
 | TC-CART-002 | FR-3.1 | Verify adding a product already in the cart increments its quantity instead of creating a second line. | Functional | High |
 | TC-CART-003 | FR-3.1 | Verify a quantity below 1 returns 400, an unknown product returns 404 PRODUCT_NOT_FOUND, and a quantity above inventory returns 409 INSUFFICIENT_INVENTORY. | Functional / Negative | High |
-| TC-CART-004 | FR-3.2 | Verify a product can be removed entirely from the cart regardless of its quantity (204). | Functional | High |
+| TC-CART-004 | FR-3.2 | Verify a product can be removed entirely from the cart regardless of its quantity (200, updated cart). | Functional | High |
 | TC-CART-005 | FR-3.2, FR-3.3 | Verify PATCH or DELETE of an item that is not in the caller's cart (another cart's item, or a nonexistent id) returns the same 403 FORBIDDEN response. | Security | High |
 | TC-CART-006 | FR-3.3 | Verify quantity can be increased and decreased, that a quantity equal to inventory is accepted, that inventory + 1 returns 409, and that 0 returns 400. | Functional / Boundary | High |
 | TC-CART-007 | FR-3.4 | Verify line totals and the cart subtotal are recalculated on every add, adjust, and remove, and that a later catalog price change does not alter an existing line's snapshot price. | Functional | High |
@@ -408,7 +409,7 @@ Verifies the multi-step checkout flow, address and payment handling, authorizati
 | TC-CHK-003 | FR-4.1 | Verify a checkout session older than CHECKOUT_SESSION_TTL_SECONDS returns 410 CHECKOUT_SESSION_EXPIRED and its stored payment token is discarded. | Functional / Boundary | Medium |
 | TC-CHK-004 | FR-4.2 | Verify a new shipping address (and, for a guest, a contact email) is collected and echoed in the checkout session, and that an empty cart returns 409 CART_EMPTY. | Functional | High |
 | TC-CHK-005 | FR-4.3 | Verify each missing required field and each malformed field (postal code, ISO 3166-1 country code, field lengths) returns 400 VALIDATION_ERROR, and that no external address-validation call is made. | Functional / Negative | High |
-| TC-CHK-006 | FR-4.4 | Verify a registered user can select a saved address by savedAddressId, a guest supplying savedAddressId gets 400, and another user's or a nonexistent address gets 403 FORBIDDEN. | Functional | Medium |
+| TC-CHK-006 | FR-4.4 | Verify a registered user can select a saved address by savedAddressId, a guest supplying savedAddressId gets 400 VALIDATION_ERROR, and another user's or a nonexistent address gets 403 FORBIDDEN. | Functional | Medium |
 | TC-CHK-007 | FR-4.5 | Verify GET /checkout/payment-methods returns the methods enabled by PAYMENT_METHODS_ENABLED and that one can be selected. | Functional | High |
 | TC-CHK-008 | FR-4.5 | Verify selecting a method that is not enabled returns 400 VALIDATION_ERROR. | Functional / Negative | Low |
 | TC-CHK-009 | FR-4.6 | Verify payment selection only describes the token (brand and last4) with no authorization or charge recorded by the gateway stub, that raw card fields return 400 and are not logged, and that an invalid token returns 422. | Functional / Security | High |
@@ -418,12 +419,12 @@ Verifies the multi-step checkout flow, address and payment handling, authorizati
 | TC-CHK-013 | FR-4.8 | Verify that an authorization approved but not acknowledged (timeout) is voided with the checkout attempt key, and that a failed void is logged without changing any order, payment, or inventory state. | Integration / Reliability | High |
 | TC-CHK-014 | FR-4.9 | Verify the summary itemizes products, quantities, unit prices, line totals, subtotal, tax, shipping fee, and total, that the arithmetic follows Checkout ICD Table 6-7, and that a summaryVersion is returned. | Functional | High |
 | TC-CHK-015 | FR-4.10 | Verify confirmation creates a persistent order (status PLACED) with its order items and an AUTHORIZED payment whose amount equals the order total. | Functional | High |
-| TC-CHK-016 | FR-4.10 | Verify a retry with the same Idempotency-Key returns the original 201 with Idempotent-Replayed: true and creates no second order or authorization, that reuse with a different body returns 409 IDEMPOTENCY_KEY_REUSED, and that a missing key returns 400. | Functional / Reliability | High |
+| TC-CHK-016 | FR-4.10 | Verify a retry with the same Idempotency-Key returns the original 201 with Idempotent-Replayed: true and creates no second order or authorization, that a failed attempt is not stored (a retry after it is processed anew), that reuse with a different body returns 409 IDEMPOTENCY_KEY_REUSED, and that a missing key returns 400. | Functional / Reliability | High |
 | TC-CHK-017 | FR-4.11 | Verify every order, including orders confirmed concurrently, receives a distinct order identifier. | Functional | Medium |
 | TC-CHK-018 | FR-4.12 | Verify the 201 confirmation presents the order identifier and order details and, for a registered user, a Location header for the new order. | Functional | High |
 | TC-CHK-019 | FR-4.13 | Verify inventory is decremented by each ordered quantity on confirmation and is unchanged when the order is rolled back. | Functional | High |
 | TC-CHK-020 | FR-4.13 | Verify that when two customers concurrently confirm orders for the last units of a product, exactly one succeeds, the other receives 409 INSUFFICIENT_INVENTORY with its authorization voided, and inventory never goes negative. | Functional / Concurrency | High |
-| TC-CHK-021 | FR-4.14 | Verify valid status transitions (PLACED → PROCESSING → SHIPPED → DELIVERED, and PLACED or PROCESSING → CANCELLED) are applied and recorded in status history, and invalid ones return INVALID_STATUS_TRANSITION. | Functional | High |
+| TC-CHK-021 | FR-4.14 | Verify valid status transitions (PLACED → PROCESSING → SHIPPED → DELIVERED, and PLACED or PROCESSING → CANCELLED) are applied (200 with orderId, status, previousStatus, and updatedAt) and recorded in status history, that invalid transitions return 409 INVALID_STATUS_TRANSITION, and that any other target status, including PLACED, returns 400 VALIDATION_ERROR. | Functional | High |
 | TC-CHK-022 | FR-4.17 | Verify CANCELLED voids the authorization (payment status VOIDED) and restores each ordered product's inventory in the same transaction, and that SHIPPED and DELIVERED make no payment-gateway call. | Integration | High |
 | TC-CHK-023 | FR-4.15 | Verify a registered user can view an order's current status, that another user's or a nonexistent order returns 403 FORBIDDEN, and that an unauthenticated request returns 401. | Functional | Medium |
 | TC-CHK-024 | FR-4.16 | Verify ORDER_CONFIRMATION is sent after commit to the account email (registered) or contact email (guest), and that no email is sent for a rolled-back order. | Integration | High |
@@ -439,10 +440,10 @@ Verifies the payment-gateway and email stubs, the JWT library, PostgreSQL, the A
 | TC-INT-002 | SRS §3.1.3, §3.6.1 | Verify a gateway decline or timeout is handled gracefully, with no order left in a partial or inconsistent state. | Integration / Reliability | High |
 | TC-INT-003 | SRS §3.1.3 (Email Delivery) | Verify verification, password-reset, and order-notification emails are dispatched through the email adapter and recorded by the email stub with the correct template and recipient. | Integration | High |
 | TC-INT-004 | SRS §3.1.3, §2.5 | Verify an unavailable email service never blocks or fails the originating request and that dispatch is retried. | Integration / Reliability | Medium |
-| TC-INT-005 | SRS §3.1.3 (JWT Library) | Verify each service verifies tokens locally with the Auth public key, without calling Auth, and rejects bad signatures, expired tokens, a foreign signing key, and a refresh token used as an access token. | Security | High |
+| TC-INT-005 | SRS §3.1.3 (JWT Library) | Verify each service verifies tokens locally with the shared RS256 verifier and the Auth public key, without calling Auth, and rejects bad signatures, expired tokens, a foreign signing key, a non-RS256 or wrong-issuer token, and a refresh token used as an access token, with the 401 codes of SDD §5.4. | Security | High |
 | TC-INT-006 | SRS §3.1.3, §3.4 (PostgreSQL) | Verify each service connects to its schema, that /ready reflects database reachability, and that after a transient connectivity loss requests return 503 SERVICE_UNAVAILABLE with no partial writes until reconnection. | Integration / Reliability | High |
-| TC-INT-007 | SRS §2.1, §3.5 | Verify the API Gateway's /health and /ready aggregate the status of every service and report a stopped service as unhealthy. | Integration | Medium |
-| TC-INT-008 | SRS §3.1.4, §3.6.3 | Verify internal endpoints (AUTH-INT-01, CART-INT-01, PCAT-INT-01, CHK-INT-01) are not reachable through the API Gateway, reject a missing or wrong X-Internal-Key header with 401, and that AUTH-INT-01 and CART-INT-01 also require the customer's forwarded credential. | Security | High |
+| TC-INT-007 | SRS §2.1, §3.5 | Verify the API Gateway's GET /health/services aggregates the /health and /ready status of every service and reports a stopped service as unhealthy, and that the Gateway's own /health and /ready report only the Gateway process (/ready does not depend on the database). | Integration | Medium |
+| TC-INT-008 | SRS §3.1.4, §3.6.3 | Verify internal endpoints (AUTH-INT-01, CART-INT-01, PCAT-INT-01, CHK-INT-01) are not reachable through the API Gateway (404 RESOURCE_NOT_FOUND), reject a missing or wrong X-Internal-Key header with 401 UNAUTHORIZED, that AUTH-INT-01 and CART-INT-01 also require the customer's forwarded credential, and that PCAT-INT-01 and CHK-INT-01 accept the X-Internal-Key header alone. | Security | High |
 | TC-INT-009 | SRS §3.6.1 | Verify that when the Auth, Cart, or Product Search Service is unreachable, dependent requests return 502 DEPENDENCY_UNAVAILABLE and change no state. | Integration / Reliability | High |
 | TC-INT-010 | SRS §3.1.4 | Verify every interface in the four ICDs conforms to its documented request and response schemas, status codes, and error codes (contract tests), and that each error code maps to exactly one HTTP status. | Integration / Contract | High |
 

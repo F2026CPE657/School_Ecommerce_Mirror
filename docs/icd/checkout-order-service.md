@@ -19,6 +19,7 @@ Version 1.2 \| Document Status: Draft \| Date: October 11, 2026
 | 1.0 | 2026-09-22 | Quality Assurance / Architecture Team | Initial draft, derived from FreshCart SRS v1.0, SDD v1.0, and STP v1.0 |
 | 1.1 | 2026-10-11 | Quality Assurance / Architecture Team | Re-baselined on SRS v1.1 and SDD v1.1 (independent services, schema per service, payment authorized before the order transaction). Shipping-address snapshots moved to the Checkout-owned order_shipping_addresses table; external address validation withdrawn (FR-4.3); uniform 403 FORBIDDEN for saved addresses; inventory decrement and cart clearing specified as the sanctioned cross-schema write; "web client" wording; FR references and RTM corrected. |
 | 1.2 | 2026-10-11 | Quality Assurance / Architecture Team | Renumbered to SRS v1.2, in which compound functional requirements were split into single requirements and FR-1.14 was removed (cart persistence is now FR-3.5 only). FR references, Traces To rows, and the RTM updated accordingly. STP test case references updated to STP v1.1 numbering. |
+| 1.2 (amended) | 2026-10-26 | Development Team | Conformance amendments: 401 UNAUTHORIZED for any missing/invalid/expired access token (SDD §5.4); CHK-EXT-02/03 identify the caller only (no CART-INT-01, no active cart required); contactEmail required for guests and ignored when authenticated; X-Internal-Key on every internal call, credential forwarded only to AUTH-INT-01 and CART-INT-01, CHK-INT-01 key-only; missing error rows added (CHK-EXT-01/04 INSUFFICIENT_INVENTORY, CHK-EXT-03 504, CHK-EXT-04 502, CHK-EXT-05 CART_EMPTY and 422, CHK-INT-01 504) and the 500/503/429 rule stated in §7; malformed order ids → 403 FORBIDDEN; CHK-INT-01 200 response body and target-status validation (PLACED → 400); idempotent replay stores only a successful 201; cart line name from cart_items.product_name_snapshot; checkout schema created by its own versioned migrations; CHK-EXT-06 empty/out-of-range pagination; payment adapter result shapes; Traces To and §10 RTM corrected (TC-SEC-006/007, TC-CHK-023, TC-INT-008). CHK-INT-01 502 also covers a void the gateway does not accept. Stage E: checkout_sessions.source_address_id and the session_token_hash lookup documented (§5.2), with order_items.position and line_total (§5.2, Table 6-4); Server-Timing: gateway;dur=\<ms\> response header specified for CHK-EXT-03, CHK-EXT-05, and CHK-INT-01 cancellation (§5.1.1, §8); order of checks stated (Idempotency-Key 400 before credential 401 on CHK-EXT-05; X-Internal-Key 401 first on CHK-INT-01) and unknown body fields rejected with 400 (§5.1.1); CHK-EXT-01 field trimming, length, and per-country postal-code formats; CHK-EXT-04 409 requiredStep ADDRESS case; requiredStep values listed (§4.2); CART-INT-01 401 mapped to 401 and its 5-second timeout (§5.3); CHK-INT-01 401 message, reason validation, re-check under lock, and known limitation for a cancellation racing a SHIPPED transition (§5.9); 429 described as one per-source-IP budget across all routed public endpoints, with Retry-After and RateLimit-* headers (§7, Table 7-1); unparseable JSON body → 400 (§7); Gateway TLS only when TLS_CERT_PATH/TLS_KEY_PATH are set, plain HTTP for development (§5.1, §9.1); CHK-EXT-06 ordering tiebreak and itemCount meaning. |
 
 ## Table of Contents
 
@@ -160,8 +161,8 @@ Version 1.0 of this ICD was written against SDD v1.0, which described a single N
 |----|----|----|----|
 | Deployment unit | In-process modules of one Express application; client requests dispatched by an in-process Routing Layer | Five independently deployable services behind an API Gateway; inter-service calls are plain HTTP over the internal network (SDD §2.1, §2.3, §5.3) | Checkout/Order is its own service; client traffic arrives through the API Gateway (§5.1); Cart and Auth are called through their internal routes (§5.3, §5.4). |
 | Payment authorization timing | Authorized inside the order transaction | Authorized before the transaction opens; voided if the transaction fails (SRS §3.4, FR-4.7, FR-4.8; SDD §3.4) | §4.3 and §5.6 rewritten; no external call is made while the order transaction is open. |
-| Inter-service authentication | None (in-process calls) | Client JWTs (RS256) verified locally by each service; internal routes protected by a shared X-Internal-Key header, with the customer's credential forwarded (SDD §4.5.2) | Internal calls carry X-Internal-Key and the forwarded customer credential (§9.5). |
-| Data ownership | Single schema; enforced foreign keys; DATABASE_URL | Schema per owning service; cross-schema references are logical; internal routes by convention, with direct cross-schema writes where simpler (SDD §3.3) | Own "checkout" schema via CHECKOUT_DB_URL; cross-schema references are logical (§5.2); the order-placement and order-cancellation transactions write the cart and search schemas directly. |
+| Inter-service authentication | None (in-process calls) | Client JWTs (RS256) verified locally by each service; internal routes protected by a shared X-Internal-Key header, with the customer's credential forwarded (SDD §4.5.2) | Every internal call carries X-Internal-Key; the customer's credential is forwarded only to CART-INT-01 and AUTH-INT-01, and CHK-INT-01 accepts the key alone (§9.5). |
+| Data ownership | Single schema; enforced foreign keys; DATABASE_URL | Schema per owning service; cross-schema references are logical; internal routes by convention, with direct cross-schema writes where simpler (SDD §3.3) | Own "checkout" schema, created by the service's own versioned migrations, via CHECKOUT_DB_URL; cross-schema references are logical (§5.2); the order-placement and order-cancellation transactions write the cart and search schemas directly. |
 | Shipping-address snapshot | Snapshot rows written to the Auth-owned addresses table with user_id = null | Checkout keeps its own point-in-time copy of the address (SDD §3.3); Auth addresses.user_id is NOT NULL | New order_shipping_addresses table owned by Checkout (§5.2); Checkout never writes the addresses table. |
 | Address validation | External address-validation service (§5.7) with an UNVERIFIED fallback | Format (regular-expression) checks only; no external service (SRS FR-4.3; SDD §4.4) | §5.7 withdrawn; addressValidation field and ADDRESS_UNDELIVERABLE removed; the STP address-validation test cases are retired (STP v1.1). |
 | Inventory decrement | In-process call to a proposed PCAT-INT-02 inside the order transaction | Direct write to products inside the order transaction (SDD §3.3) | PCAT-INT-02 proposal withdrawn; §5.5 specifies the write. The module is named Product Search Service throughout. |
@@ -213,7 +214,7 @@ Table 3-1 summarizes every entity that interfaces with the Checkout/Order Servic
 | Product Search Service | Direct writes to products.inventory_count within the order-placement and order-cancellation transactions (no HTTP interface) | Outbound | §5.5 |
 | Payment Gateway (via Payment Integration Adapter) | External, synchronous HTTPS (a stub in this release), timeout- and circuit-breaker-bounded | Outbound | §5.6 |
 | Notification Component | Internal, asynchronous, fire-and-forget with retry, dispatched after commit | Outbound | §5.8 |
-| Administrative / Fulfilment Tooling | Internal route (X-Internal-Key), not exposed through the API Gateway | Inbound (order-status updates) | §5.9 |
+| Administrative / Fulfilment Tooling | Internal route (X-Internal-Key only), not exposed through the API Gateway | Inbound (order-status updates) | §5.9 |
 
 # 4. Checkout Identification, Step Sequencing, and Transaction Model
 
@@ -221,12 +222,14 @@ Three rules govern every interface in §5.1 and are therefore defined once here 
 
 ## 4.1 Identification and Trust Model
 
-The Checkout/Order Service reuses, with one difference noted in the Guest row below, the guest/authenticated identification scheme defined in Cart Service ICD §4, because a checkout is always a checkout of the caller's active cart. No checkout endpoint accepts a cartId; the cart is always implicit in the caller's credential. It obtains the acting cart from the Cart Service's CART-INT-01 by forwarding the client's credential (§5.3).
+The Checkout/Order Service reuses, with one difference noted in the Guest row below, the guest/authenticated identification scheme defined in Cart Service ICD §4, because a checkout is always a checkout of the caller's active cart. No checkout endpoint accepts a cartId; the cart is always implicit in the caller's credential. CHK-EXT-01, CHK-EXT-04, and CHK-EXT-05 obtain the acting cart from the Cart Service's CART-INT-01 by forwarding the client's credential (§5.3). CHK-EXT-02 and CHK-EXT-03 use the credential for identification only: any valid access token or a guest session token is accepted, CART-INT-01 is not invoked, and no active cart is required (CHK-EXT-03 locates the caller's open checkout session from the identity recorded by CHK-EXT-01, §5.2).
 
 | **Mode** | **Identifying Credential** | **Endpoints Available** | **Resolution Rule** |
 |----|----|----|----|
-| Authenticated | Authorization: Bearer \<accessToken\> (JWT issued by the Auth Service) | All of §5.1 (CHK-EXT-01 through CHK-EXT-08) | The JWT is verified per Auth Service ICD §4.3. The acting customer is the token's sub claim; the acting cart is the user's ACTIVE cart as resolved by the Cart Service (§5.3). |
-| Guest | X-Cart-Session-Token: \<opaque token\> (issued by the Cart Service) | CHK-EXT-01 through CHK-EXT-05 only (guest checkout, FR-3.7) | The acting cart is the ACTIVE guest cart that the Cart Service resolves from the token (§5.3). Unlike the Cart Service, the Checkout/Order Service never creates a cart: an absent or unrecognized token returns 401 UNAUTHORIZED. |
+| Authenticated | Authorization: Bearer \<accessToken\> (JWT issued by the Auth Service) | All of §5.1 (CHK-EXT-01 through CHK-EXT-08) | The JWT is verified per Auth Service ICD §4.3 and §5.4. The acting customer is the token's sub claim; the acting cart is the user's ACTIVE cart as resolved by the Cart Service (§5.3). |
+| Guest | X-Cart-Session-Token: \<opaque token\> (issued by the Cart Service) | CHK-EXT-01 through CHK-EXT-05 only (guest checkout, FR-3.7) | On CHK-EXT-01, CHK-EXT-04, and CHK-EXT-05 the acting cart is the ACTIVE guest cart that the Cart Service resolves from the token (§5.3). Unlike the Cart Service, the Checkout/Order Service never creates a cart: an absent token, or on those three endpoints a token that resolves no ACTIVE guest cart, returns 401 UNAUTHORIZED. |
+
+Per SDD §5.4, the Checkout/Order Service returns 401 UNAUTHORIZED for any missing (where required), malformed, wrongly signed, wrong-type, or expired access token; unlike the Auth Service, it does not distinguish TOKEN_INVALID or TOKEN_EXPIRED. A request to a checkout endpoint carrying neither credential also returns 401 UNAUTHORIZED.
 
 A request that supplies both headers is treated as authenticated. The Checkout/Order Service forwards both headers to CART-INT-01, so if the guest token still resolves an ACTIVE guest cart, the Cart Service first merges it into the user's cart (Cart Service ICD §4.1) and the checkout continues with the merged cart; because the cart changed, any summary already issued becomes stale (§4.2). The order-history and order-status endpoints (CHK-EXT-06 through CHK-EXT-08) require an access token, because FR-1.20, FR-1.21, and FR-4.15 grant those capabilities to registered users only; a guest receives the full order confirmation in the CHK-EXT-05 response and by email (FR-4.10, FR-4.11, FR-4.12, FR-4.16).
 
@@ -236,7 +239,7 @@ A request that supplies both headers is treated as authenticated. The Checkout/O
 
 FR-4.1 requires a multi-step checkout, and STP TC-CHK-001, TC-CHK-002 requires that the customer not be able to advance until the current step has been verified. The Checkout/Order Service enforces this server-side through a checkout session (Table 6-1) keyed to the acting cart, so that the rule holds regardless of client behavior:
 
-- **Ordering.** Payment selection (CHK-EXT-03) requires a completed address step; the summary (CHK-EXT-04) requires a completed payment step; confirmation (CHK-EXT-05) requires a summary issued for the current state. An out-of-order call returns 409 CHECKOUT_STEP_OUT_OF_ORDER, with details.requiredStep naming the step that must be completed first.
+- **Ordering.** Payment selection (CHK-EXT-03) requires a completed address step; the summary (CHK-EXT-04) requires a completed payment step; confirmation (CHK-EXT-05) requires a summary issued for the current state. An out-of-order call returns 409 CHECKOUT_STEP_OUT_OF_ORDER, with details.requiredStep naming the step that must be completed first (ADDRESS, PAYMENT, or REVIEW).
 
 - **Invalidation.** Re-submitting an earlier step invalidates every later one: a new address clears the payment selection and summary; a new payment selection clears the summary. Any change to cart contents made through the Cart Service after a summary is issued changes the summary fingerprint, so a subsequent confirmation returns 409 SUMMARY_STALE.
 
@@ -254,9 +257,9 @@ SRS §3.4 requires inventory decrement, order creation, payment recording, and c
 
 2.  It authorizes payment for the order total through the Payment Integration Adapter (§5.6), outside any database transaction, using the checkout attempt key as the gateway idempotency key and bounded by PAYMENT_GATEWAY_TIMEOUT_MS (default 10 seconds). A decline, timeout, or unavailable gateway ends the request here with no database change (402, 504, or 502); a timed-out authorization is voided under §5.6.3.
 
-3.  Once payment is authorized, it opens a short local transaction that locks the originating cart row (SELECT … FOR UPDATE) and confirms it is still ACTIVE and unchanged; decrements inventory for every line (§5.5); writes the order_shipping_addresses snapshot; inserts the Order (status PLACED, with contact_email set from the access token's email claim or the guest's contact email) and its Order_Item rows, copying each cart line's name and unit_price_snapshot into order_items.product_name and order_items.unit_price; inserts the Payment row (status AUTHORIZED); clears the cart (CART-INT-02, §5.3; FR-3.11); marks the checkout session CONFIRMED; records the idempotency result; and commits. No network call is made while this transaction is open, so row locks on popular products are held only for local processing (SDD §3.4).
+3.  Once payment is authorized, it opens a short local transaction that locks the originating cart row (SELECT … FOR UPDATE) and confirms it is still ACTIVE and unchanged; decrements inventory for every line (§5.5); writes the order_shipping_addresses snapshot; inserts the Order (status PLACED, with contact_email set from the access token's email claim or the guest's contact email) and its Order_Item rows, copying each cart line's name (cart_items.product_name_snapshot) and unit_price_snapshot into order_items.product_name and order_items.unit_price; inserts the Payment row (status AUTHORIZED, with card brand and last four digits as the only card data); clears the cart (CART-INT-02, §5.3; FR-3.11); marks the checkout session CONFIRMED; stores the 201 response in idempotency_keys (§9.6); and commits. No network call is made while this transaction is open, so row locks on popular products are held only for local processing (SDD §3.4).
 
-4.  If that transaction fails for any reason (insufficient inventory, a cart that changed or was already converted, or any other error), it is rolled back: no Order, Order_Item, Payment, or address-snapshot row is persisted, inventory is unchanged, and the cart and checkout session remain intact so the customer can correct the problem and retry (NFR §3.6.1; STP TC-INT-002, TC-REL-002). The service then voids the authorization with the same checkout attempt key; if the void itself fails, the failure is logged and no further action is taken, because the gateway is a stub and holds no real funds (§5.6.3).
+4.  If that transaction fails for any reason (insufficient inventory, a cart that changed or was already converted, or any other error), it is rolled back: no Order, Order_Item, Payment, address-snapshot, or idempotency row is persisted, inventory is unchanged, and the cart and checkout session remain intact so the customer can correct the problem and retry (NFR §3.6.1; STP TC-INT-002, TC-REL-002). The service then voids the authorization with the same checkout attempt key; if the void itself fails, the failure is logged and no further action is taken, because the gateway is a stub and holds no real funds (§5.6.3).
 
 5.  Only after a successful commit does the service dispatch the ORDER_CONFIRMATION email through the Notification Component (§5.8), so that no email is ever sent for an order that was rolled back.
 
@@ -266,7 +269,7 @@ SRS §3.4 requires inventory decrement, order creation, payment recording, and c
 
 ## 5.1 External Interface: Client ↔ Checkout/Order Service (via API Gateway)
 
-All endpoints in this section are exposed to the client through the API Gateway (SDD §4.5.1), which forwards /checkout/\* and /orders/\* requests to the Checkout/Order Service container; /internal/\* paths are never routed. Gateway routing is designed but not yet built; in development the service is reached directly on its own port (SDD §2.3). TLS 1.2+ is terminated by the Gateway itself (SDD §4.5.1). All requests and responses use Content-Type: application/json, per SRS §3.1.4. Every endpoint resolves the acting customer and cart using the scheme defined in §4.1, and every checkout endpoint is subject to the step-sequencing rules of §4.2.
+All endpoints in this section are exposed to the client through the API Gateway (SDD §4.5.1), which forwards /checkout/\* and /orders/\* requests to the Checkout/Order Service container; /internal/\* paths are never routed. In development the service can also be reached directly on its own port (SDD §2.3). TLS 1.2+ is terminated by the Gateway itself (SDD §4.5.1); the Gateway serves HTTPS when TLS_CERT_PATH and TLS_KEY_PATH are set and otherwise plain HTTP, which is for development only (the integration environment's Gateway URL is http://localhost:8080). All requests and responses use Content-Type: application/json, per SRS §3.1.4. Every endpoint resolves the acting customer and cart using the scheme defined in §4.1, and every checkout endpoint is subject to the step-sequencing rules of §4.2.
 
 ### 5.1.1 Base Paths and Conventions
 
@@ -281,6 +284,10 @@ All endpoints in this section are exposed to the client through the API Gateway 
 | Monetary Format | Decimal string with two fractional digits, e.g. "4.99", in the store's base currency; the currency field carries its ISO 4217 code |
 | Idempotency | Idempotency-Key header (UUID v4) required on CHK-EXT-05; see §9.6 |
 | Error Format | See §7 (uniform structured error envelope) |
+| Unknown Fields | A request body field not defined by the endpoint's schema is rejected with 400 VALIDATION_ERROR (details.field names it), on every endpoint in this section and on CHK-INT-01 |
+| Gateway Timing | Server-Timing: gateway;dur=\<ms\> on responses for which a Payment Gateway call was made (§8) |
+
+**Order of checks.** When a request fails more than one check, the first failing check in this order determines the response: an unparseable JSON body (400 VALIDATION_ERROR, before any endpoint logic); on CHK-EXT-05 only, the Idempotency-Key header (400 VALIDATION_ERROR, so a missing or malformed key is reported even when the credential is also missing or invalid); the credential (401 UNAUTHORIZED); the request body or query parameters (400 VALIDATION_ERROR); on CHK-EXT-05, the idempotency lookup (replay, or 409 IDEMPOTENCY_KEY_REUSED); the acting cart through CART-INT-01 on CHK-EXT-01, CHK-EXT-04, and CHK-EXT-05 (401, 409, 502); the saved address through AUTH-INT-01 on CHK-EXT-01 (403, 502); the checkout session (409 CHECKOUT_STEP_OUT_OF_ORDER, 410 CHECKOUT_SESSION_EXPIRED) and, on CHK-EXT-05, the summaryVersion (409 SUMMARY_STALE); and finally the Payment Gateway call. On CHK-EXT-07 and CHK-EXT-08 the credential (401) is checked before the orderId (403). CHK-INT-01 checks the X-Internal-Key header (401) before it parses the body (§5.9).
 
 ### CHK-EXT-01 POST /checkout/address — Submit Shipping Address (Step 1)
 
@@ -290,7 +297,7 @@ All endpoints in this section are exposed to the client through the API Gateway 
 | Authentication Required | One of: Authorization Bearer JWT, or X-Cart-Session-Token (see §4.1). savedAddressId requires Authorization. |
 | Traces To | FR-3.7, FR-4.1, FR-4.2, FR-4.3, FR-4.4; STP TC-CART-013, TC-CHK-001, TC-CHK-002, TC-CHK-003, TC-CHK-004, TC-CHK-005, TC-CHK-006 |
 
-Collects the shipping address for the acting cart (FR-4.2) and opens, or updates, its checkout session (§4.2). A registered user may either reference a previously saved address by identifier (FR-4.4), which the service resolves through AUTH-INT-01 (§5.4), or supply a new address. A guest must supply a new address and a contact email, which is the recipient of order notifications (FR-4.16) because a guest order has no associated user account. Every required field is validated for presence and format with regular-expression checks before the step is accepted; no external address-validation service is used (FR-4.3).
+Collects the shipping address for the acting cart (FR-4.2) and opens, or updates, its checkout session (§4.2). A registered user may either reference a previously saved address by identifier (FR-4.4), which the service resolves through AUTH-INT-01 (§5.4), or supply a new address. A guest must supply a new address and a contact email, which is the recipient of order notifications (FR-4.16) because a guest order has no associated user account; for an authenticated caller contactEmail is ignored (not validated) and the access token's email claim is used instead. Every required field is validated for presence and format with regular-expression checks before the step is accepted; no external address-validation service is used (FR-4.3).
 
 **Request Headers:**
 
@@ -310,12 +317,14 @@ X-Cart-Session-Token: <token>         (guest)
     "line2": "string, optional, 0-200 characters",
     "city": "string, required, 1-100 characters",
     "region": "string, required, 1-100 characters (state/province)",
-    "postalCode": "string, required, format validated per country",
+    "postalCode": "string, required, at most 20 characters, format validated per country",
     "country": "string, required, ISO 3166-1 alpha-2"
   },
-  "contactEmail": "string, required for guest, RFC 5322; ignored when authenticated"
+  "contactEmail": "string, required for guest, RFC 5322, at most 254 characters; ignored (not validated) when authenticated"
 }
 ```
+
+Text fields are trimmed before their lengths are checked, and a required field that is empty or only whitespace counts as missing; line2 may be omitted or null. country must be two upper-case letters. postalCode is checked against the destination country's format: US ^\d{5}(-\d{4})?$, CA ^[A-Z]\d[A-Z] ?\d[A-Z]\d$, GB ^[A-Z]{1,2}\d[A-Z\d]? ?\d[A-Z]{2}$ (CA and GB case-insensitive), and for any other country ^[A-Za-z0-9][A-Za-z0-9 -]{1,9}$.
 
 **Success Response:**
 
@@ -342,13 +351,14 @@ X-Cart-Session-Token: <token>         (guest)
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
-| 400 | VALIDATION_ERROR | A required address field is missing or malformed; both or neither of savedAddressId and address were supplied; a guest omitted contactEmail; or a guest supplied savedAddressId. |
-| 401 | UNAUTHORIZED | The access token is malformed or expired, or no credential resolves an active cart. |
+| 400 | VALIDATION_ERROR | A required address field is missing or malformed; both or neither of savedAddressId and address were supplied; a guest omitted contactEmail or supplied a malformed one; a guest supplied savedAddressId; or the body contains a field not defined above. |
+| 401 | UNAUTHORIZED | No credential was supplied; the access token is malformed, invalid, or expired (SDD §5.4); or a guest X-Cart-Session-Token resolves no ACTIVE guest cart (§5.3). |
 | 403 | FORBIDDEN | The saved address does not exist or is not owned by the authenticated user (surfaced unchanged from AUTH-INT-01, which does not disclose which). |
-| 502 | DEPENDENCY_UNAVAILABLE | The Auth Service (saved-address lookup) or the Cart Service (cart resolution) could not be reached; no checkout session was created or changed. |
-| 409 | CART_EMPTY | The acting cart contains no items; checkout cannot begin. |
+| 409 | CART_EMPTY | The acting cart contains no items, or a registered user has no ACTIVE cart (§5.3); checkout cannot begin. |
+| 409 | INSUFFICIENT_INVENTORY | The CART-INT-01 availability re-check reports that one or more items can no longer be fulfilled in the requested quantity; details.productIds lists them (§5.3). |
+| 502 | DEPENDENCY_UNAVAILABLE | The Auth Service (saved-address lookup) or the Cart Service (cart resolution) could not be reached or returned an unexpected response; no checkout session was created or changed. |
 
-**Side Effects / Internal Interactions:** Creates or updates the checkout_sessions row for the acting cart (step = ADDRESS_COMPLETE) and clears any previously recorded payment selection and summary version (§4.2). Invokes AUTH-INT-01 (§5.4) when savedAddressId is supplied, and reads the acting cart through the Cart Service (§5.3) to detect an empty cart.
+**Side Effects / Internal Interactions:** Creates or updates the checkout_sessions row for the acting cart (step = ADDRESS_COMPLETE) and clears any previously recorded payment selection and summary version (§4.2). Invokes AUTH-INT-01 (§5.4) when savedAddressId is supplied, and reads the acting cart through the Cart Service (CART-INT-01, §5.3) to detect an empty cart. Records the caller's identity on the checkout session (user_id, or for a guest the hash of the session token) so that CHK-EXT-03 can locate it without resolving the cart.
 
 ![Diagram](../images/icd-checkout-order-service/media/image10.png)
 
@@ -357,7 +367,7 @@ X-Cart-Session-Token: <token>         (guest)
 | **Attribute** | **Value** |
 |----|----|
 | Direction | Client → Checkout/Order Service |
-| Authentication Required | One of: Authorization Bearer JWT, or X-Cart-Session-Token (see §4.1) |
+| Authentication Required | One of: Authorization Bearer JWT, or X-Cart-Session-Token (see §4.1). Identification only: no cart is resolved and no active cart is required. |
 | Traces To | FR-4.5; STP TC-CHK-007, TC-CHK-008 |
 
 Returns the payment methods currently enabled for checkout, from which the customer selects one at step 2 (FR-4.5). The list is configuration-driven through the PAYMENT_METHODS_ENABLED environment variable (SRS §3.5) and tells the client which Payment Gateway client-side SDK flow to use to obtain a payment token.
@@ -393,19 +403,19 @@ X-Cart-Session-Token: <token>         (guest)
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
-| 401 | UNAUTHORIZED | The access token is malformed or expired, or no credential resolves an active cart. |
+| 401 | UNAUTHORIZED | No credential was supplied, or the access token is malformed, invalid, or expired (SDD §5.4). |
 
-**Side Effects / Internal Interactions:** None. Does not require or alter a checkout session.
+**Side Effects / Internal Interactions:** None. Does not invoke CART-INT-01, require an active cart, or require or alter a checkout session.
 
 ### CHK-EXT-03 POST /checkout/payment-method — Select Payment Method (Step 2)
 
 | **Attribute** | **Value** |
 |----|----|
 | Direction | Client → Checkout/Order Service |
-| Authentication Required | One of: Authorization Bearer JWT, or X-Cart-Session-Token (see §4.1) |
+| Authentication Required | One of: Authorization Bearer JWT, or X-Cart-Session-Token (see §4.1). Identification only: no cart is resolved and no active cart is required. |
 | Traces To | FR-4.1, FR-4.5, FR-4.6; STP TC-CHK-001, TC-CHK-002, TC-CHK-003, TC-CHK-007, TC-CHK-008, TC-CHK-009, TC-SEC-004 |
 
-Records the customer's selected payment method against the checkout session. The client first collects payment details directly into the Payment Gateway's client-side SDK, which returns an opaque, single-use payment token; only that token is sent to FreshCart, so that full payment card data never passes through or is stored by the system (SRS §2.5, §3.6.3). The service asks the Payment Integration Adapter to describe the token (§5.6) and retains only the display attributes (card brand and last four digits) needed for the order summary, as SRS §3.6.3 permits. No funds are reserved at this step; authorization occurs only at confirmation (§4.3).
+Records the customer's selected payment method against the checkout session. The client first collects payment details directly into the Payment Gateway's client-side SDK, which returns an opaque, single-use payment token; only that token is sent to FreshCart, so that full payment card data never passes through or is stored by the system (SRS §2.5, §3.6.3). The service asks the Payment Integration Adapter to describe the token (§5.6) and retains only the display attributes (card brand and last four digits) needed for the order summary, as SRS §3.6.3 permits; no other card data, including the expiry date, is persisted. No funds are reserved at this step; authorization occurs only at confirmation (§4.3). The credential identifies the caller only (§4.1): the service does not invoke CART-INT-01, and locates the caller's open checkout session from the identity recorded on it by CHK-EXT-01.
 
 **Request Headers:**
 
@@ -445,14 +455,15 @@ X-Cart-Session-Token: <token>         (guest)
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
-| 400 | VALIDATION_ERROR | A required field is missing, method is not an enabled value, or the body contains raw card fields (e.g., cardNumber, pan, cvv), which are rejected and never logged. |
-| 401 | UNAUTHORIZED | The access token is malformed or expired, or no credential resolves an active cart. |
-| 409 | CHECKOUT_STEP_OUT_OF_ORDER | The address step has not been completed for the current checkout session. |
+| 400 | VALIDATION_ERROR | A required field is missing, method is not an enabled value, or the body contains any other field, including raw card fields (e.g., cardNumber, pan, cvv), which are rejected and never logged. |
+| 401 | UNAUTHORIZED | No credential was supplied, or the access token is malformed, invalid, or expired (SDD §5.4). |
+| 409 | CHECKOUT_STEP_OUT_OF_ORDER | The caller has no open checkout session, or the address step has not been completed for it. |
 | 410 | CHECKOUT_SESSION_EXPIRED | The checkout session has exceeded its lifetime (§4.2). |
 | 422 | PAYMENT_TOKEN_INVALID | The Payment Gateway reports the token as unknown, expired, or already used. |
 | 502 | PAYMENT_GATEWAY_UNAVAILABLE | The Payment Gateway could not be reached to describe the token, or its circuit breaker is open. |
+| 504 | PAYMENT_GATEWAY_TIMEOUT | The Payment Gateway did not respond to describeToken within PAYMENT_GATEWAY_TIMEOUT_MS (§5.6.2). |
 
-**Side Effects / Internal Interactions:** Updates checkout_sessions (step = PAYMENT_COMPLETE, payment method, token reference, display attributes) and clears any previously issued summary version. Invokes the Payment Integration Adapter's describeToken operation (§5.6).
+**Side Effects / Internal Interactions:** Updates checkout_sessions (step = PAYMENT_COMPLETE, payment method, token reference, display attributes) and clears any previously issued summary version. Invokes the Payment Integration Adapter's describeToken operation (§5.6); every response produced after that call, success or error (200, 422, 502, 504), carries Server-Timing: gateway;dur=\<ms\> (§8).
 
 ![Diagram](../images/icd-checkout-order-service/media/image3.png)
 
@@ -512,10 +523,12 @@ X-Cart-Session-Token: <token>         (guest)
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
-| 401 | UNAUTHORIZED | The access token is malformed or expired, or no credential resolves an active cart. |
-| 409 | CHECKOUT_STEP_OUT_OF_ORDER | The payment step has not been completed for the current checkout session. |
-| 409 | CART_EMPTY | All items were removed from the cart after checkout began. |
+| 401 | UNAUTHORIZED | No credential was supplied; the access token is malformed, invalid, or expired (SDD §5.4); or a guest X-Cart-Session-Token resolves no ACTIVE guest cart (§5.3). |
+| 409 | CHECKOUT_STEP_OUT_OF_ORDER | The caller has no open checkout session for the acting cart (details.requiredStep ADDRESS), or the payment step has not been completed for it (details.requiredStep PAYMENT). |
+| 409 | CART_EMPTY | All items were removed from the cart after checkout began, or a registered user has no ACTIVE cart (§5.3). |
+| 409 | INSUFFICIENT_INVENTORY | The CART-INT-01 availability re-check reports that one or more items can no longer be fulfilled in the requested quantity; details.productIds lists them (§5.3). |
 | 410 | CHECKOUT_SESSION_EXPIRED | The checkout session has exceeded its lifetime (§4.2). |
+| 502 | DEPENDENCY_UNAVAILABLE | The Cart Service could not be reached or returned an unexpected response; the request made no change. |
 
 **Side Effects / Internal Interactions:** Sets checkout_sessions.step = REVIEWED and stores the computed summary_version. Reads the cart through the Cart Service (§5.3) without locking. Does not reserve inventory or funds.
 
@@ -551,6 +564,7 @@ Idempotency-Key: <UUID v4>            (required; see §9.6)
 ```
 201 Created
 Location: /orders/{orderId}          (registered users only)
+Server-Timing: gateway;dur=<ms>      (§8; absent on an idempotent replay)
 {
   "orderId": "UUID",
   "status": "PLACED",
@@ -586,28 +600,30 @@ Location: /orders/{orderId}          (registered users only)
 accountCreationOffer is present for a guest checkout only; null otherwise.
 ```
 
-A repeated request carrying the same Idempotency-Key from the same identity, within the key's 24-hour retention period, returns the original 201 response with the additional header Idempotent-Replayed: true and performs no further processing.
+Only a successful 201 response is stored against the Idempotency-Key. A repeated request carrying the same Idempotency-Key, request body, and identity within the key's 24-hour retention period replays the stored status and body (201 Created and the original confirmation) with the additional header Idempotent-Replayed: true and performs no further processing. Failed attempts are not stored, so a retry after any non-2xx response is processed afresh (§9.6).
 
 **Error Responses:**
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
-| 400 | VALIDATION_ERROR | The Idempotency-Key header or summaryVersion is missing or malformed. |
-| 401 | UNAUTHORIZED | The access token is malformed or expired, or no credential resolves an active cart. |
+| 400 | VALIDATION_ERROR | The Idempotency-Key header or summaryVersion is missing or malformed, or the body contains a field other than summaryVersion. The Idempotency-Key header is checked before the credential (§5.1.1, Order of checks). |
+| 401 | UNAUTHORIZED | No credential was supplied; the access token is malformed, invalid, or expired (SDD §5.4); or a guest X-Cart-Session-Token resolves no ACTIVE guest cart (§5.3). |
 | 402 | PAYMENT_DECLINED | The Payment Gateway declined the authorization. details.declineCategory is one of INSUFFICIENT_FUNDS, CARD_EXPIRED, DO_NOT_HONOR, or OTHER; no gateway-internal text is disclosed. |
+| 409 | CART_EMPTY | The acting cart has no items, or a registered user has no ACTIVE cart (§5.3); raised by CART-INT-01 before authorization. |
 | 409 | CHECKOUT_STEP_OUT_OF_ORDER | The checkout session is not in the REVIEWED step. |
 | 409 | SUMMARY_STALE | The cart, address, payment selection, tax, or shipping changed after the summary was issued; the client must call CHK-EXT-04 again. |
 | 409 | INSUFFICIENT_INVENTORY | One or more items can no longer be fulfilled in the requested quantity; details.productIds lists them. Raised by the CART-INT-01 re-check before authorization, or by the inventory decrement inside the transaction (the authorization is then voided). |
 | 409 | CART_ALREADY_CONVERTED | The cart was already converted by a concurrent or prior confirmation under a different Idempotency-Key. |
 | 409 | IDEMPOTENCY_KEY_REUSED | The Idempotency-Key was previously used with a different request body or identity. |
 | 410 | CHECKOUT_SESSION_EXPIRED | The checkout session has exceeded its lifetime (§4.2). |
+| 422 | PAYMENT_TOKEN_INVALID | The Payment Gateway reports the payment token as unknown, expired, or already used at authorization; no transaction was opened (§5.6.3). |
 | 502 | PAYMENT_GATEWAY_UNAVAILABLE | The Payment Gateway could not be reached or its circuit breaker is open. |
-| 502 | DEPENDENCY_UNAVAILABLE | The Cart Service could not be reached to read and re-validate the cart; no payment was authorized and nothing was written. |
+| 502 | DEPENDENCY_UNAVAILABLE | The Cart Service could not be reached to read and re-validate the cart, or returned an unexpected response; no payment was authorized and nothing was written. |
 | 504 | PAYMENT_GATEWAY_TIMEOUT | The Payment Gateway did not respond within PAYMENT_GATEWAY_TIMEOUT_MS. |
 
-For every non-2xx response, no order, order item, payment, or address snapshot exists and inventory is unchanged: either the failure occurred before the §4.3 transaction opened, or that transaction was rolled back. The cart remains ACTIVE and intact (NFR §3.6.1; STP TC-INT-002, TC-REL-002), and any authorization already obtained is voided (§5.6.3).
+For every non-2xx response, no order, order item, payment, or address snapshot exists and inventory is unchanged: either the failure occurred before the §4.3 transaction opened, or that transaction was rolled back. The cart remains ACTIVE and intact (NFR §3.6.1; STP TC-INT-002, TC-REL-002), any authorization already obtained (or possibly obtained, after a timeout) is voided (§5.6.3), and no idempotency record is stored.
 
-**Side Effects / Internal Interactions:** Reads the cart through CART-INT-01 (§5.3) and invokes the Payment Integration Adapter authorize operation (§5.6) before any transaction opens, then executes the §4.3 transaction, which includes the inventory decrement (§5.5) and the cart clearing (CART-INT-02, §5.3). After commit, dispatches ORDER_CONFIRMATION through the Notification Component (§5.8) to orders.contact_email.
+**Side Effects / Internal Interactions:** Reads the cart through CART-INT-01 (§5.3) and invokes the Payment Integration Adapter authorize operation (§5.6) before any transaction opens, then executes the §4.3 transaction, which includes the inventory decrement (§5.5) and the cart clearing (CART-INT-02, §5.3). After commit, dispatches ORDER_CONFIRMATION through the Notification Component (§5.8) to orders.contact_email. Every response produced after the authorize call, success or error (including a 409 or 500 from a rolled-back transaction), carries Server-Timing: gateway;dur=\<ms\>, summed over the authorize call and any void (§8); a replayed response and a failure before authorization carry none.
 
 ![Diagram](../images/icd-checkout-order-service/media/image8.png)
 
@@ -617,9 +633,9 @@ For every non-2xx response, no order, order item, payment, or address snapshot e
 |----|----|
 | Direction | Client → Checkout/Order Service |
 | Authentication Required | Yes (bearer access token; registered users only, see §4.1) |
-| Traces To | FR-1.20; STP TC-ACC-032, TC-SEC-007 |
+| Traces To | FR-1.20; STP TC-ACC-032, TC-SEC-006, TC-SEC-007 |
 
-Returns a paginated list of every order placed by the authenticated user (FR-1.20), newest first. Only orders whose user_id equals the token's sub claim are ever returned; guest orders, which have a null user_id, never appear.
+Returns a paginated list of every order placed by the authenticated user (FR-1.20), newest first (ties broken by orderId, descending). itemCount is the total quantity across the order's lines. Only orders whose user_id equals the token's sub claim are ever returned; guest orders, which have a null user_id, never appear. totalPages is ceil(totalItems / pageSize), and 0 when totalItems is 0; a page beyond totalPages is not an error and returns 200 OK with an empty orders array.
 
 **Request Headers:**
 
@@ -662,7 +678,7 @@ status     string, optional, one of the Table 6-6 values
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
 | 400 | VALIDATION_ERROR | A query parameter is out of range or not a recognized value. |
-| 401 | UNAUTHORIZED | The access token is missing, malformed, or expired. |
+| 401 | UNAUTHORIZED | The access token is missing, malformed, invalid, or expired (SDD §5.4). |
 
 **Side Effects / Internal Interactions:** None.
 
@@ -672,7 +688,7 @@ status     string, optional, one of the Table 6-6 values
 |----|----|
 | Direction | Client → Checkout/Order Service |
 | Authentication Required | Yes (bearer access token; registered users only, see §4.1) |
-| Traces To | FR-1.21; STP TC-ACC-033, TC-SEC-006 |
+| Traces To | FR-1.21; STP TC-ACC-033, TC-SEC-006, TC-SEC-007 |
 
 Returns the full detail of one past order (FR-1.21): its items with immutable unit prices (SRS §3.4; STP TC-DB-004), monetary totals, shipping address snapshot, masked payment description, current status, and status history. Ownership is enforced per §9.3.
 
@@ -720,9 +736,8 @@ Authorization: Bearer <accessToken>
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
-| 400 | VALIDATION_ERROR | orderId is not a well-formed UUID. |
-| 401 | UNAUTHORIZED | The access token is missing, malformed, or expired. |
-| 403 | FORBIDDEN | No order with the given identifier is owned by the authenticated user. Returned uniformly whether the order does not exist or belongs to another user (§9.3). |
+| 401 | UNAUTHORIZED | The access token is missing, malformed, invalid, or expired (SDD §5.4). |
+| 403 | FORBIDDEN | No order with the given identifier is owned by the authenticated user. Returned uniformly whether the orderId is malformed, the order does not exist, or it belongs to another user (§9.3). |
 
 **Side Effects / Internal Interactions:** None.
 
@@ -734,7 +749,7 @@ Authorization: Bearer <accessToken>
 |----|----|
 | Direction | Client → Checkout/Order Service |
 | Authentication Required | Yes (bearer access token; registered users only, see §4.1) |
-| Traces To | FR-4.14, FR-4.15; STP TC-CHK-021, TC-CHK-023, TC-SEC-006 |
+| Traces To | FR-4.14, FR-4.15; STP TC-CHK-023, TC-SEC-006, TC-SEC-007 |
 
 Returns only the current lifecycle status of an order (FR-4.14) for display on the registered user's account dashboard (FR-4.15). It is a lightweight alternative to CHK-EXT-07 intended for polling. Ownership is enforced per §9.3.
 
@@ -759,29 +774,28 @@ Authorization: Bearer <accessToken>
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
-| 400 | VALIDATION_ERROR | orderId is not a well-formed UUID. |
-| 401 | UNAUTHORIZED | The access token is missing, malformed, or expired. |
-| 403 | FORBIDDEN | No order with the given identifier is owned by the authenticated user (§9.3). |
+| 401 | UNAUTHORIZED | The access token is missing, malformed, invalid, or expired (SDD §5.4). |
+| 403 | FORBIDDEN | No order with the given identifier is owned by the authenticated user; returned uniformly whether the orderId is malformed, the order does not exist, or it belongs to another user (§9.3). |
 
 **Side Effects / Internal Interactions:** None.
 
 ## 5.2 Internal Interface: Checkout/Order Service ↔ PostgreSQL Database
 
-The Checkout/Order Service owns the "checkout" schema within the shared, Dockerized PostgreSQL server (SRS §3.4, §3.5; SDD §2.3, §3.2, §3.3): the orders, order_items, and payments tables, the order_shipping_addresses snapshot table, and the supporting tables listed below. No other service reads or writes this schema; other services obtain order data through the interfaces of §5.1 and §5.9. The connection is made over TCP using a standard PostgreSQL client library (e.g., node-postgres / pg), with the connection string supplied via the CHECKOUT_DB_URL environment variable, never hard-coded (SRS §3.5). References within the checkout schema are enforced foreign keys; references to entities owned by other services (users, products, carts) are logical references not enforced by the database (SDD §3.3).
+The Checkout/Order Service owns the "checkout" schema within the shared, Dockerized PostgreSQL server (SRS §3.4, §3.5; SDD §2.3, §3.2, §3.3): the orders, order_items, and payments tables, the order_shipping_addresses snapshot table, and the supporting tables listed below. No other service reads or writes this schema; other services obtain order data through the interfaces of §5.1 and §5.9. The connection is made over TCP using a standard PostgreSQL client library (e.g., node-postgres / pg), with the connection string supplied via the CHECKOUT_DB_URL environment variable, never hard-coded (SRS §3.5); the connection's search_path is set to the checkout schema. The schema and all its tables are created and evolved only by the service's own versioned up/down migration scripts, whose applied versions are tracked in checkout.schema_migrations; the database-level initialization script creates extensions only and no checkout objects. References within the checkout schema are enforced foreign keys; references to entities owned by other services (users, products, carts) are logical references not enforced by the database (SDD §3.3).
 
 | **Table** | **Key Columns** | **Purpose / Notes** |
 |----|----|----|
 | orders | id (PK, UUID), user_id (logical reference to auth users.id, nullable), shipping_address_id (FK → order_shipping_addresses.id), contact_email, status, subtotal, tax, shipping_fee, total, currency\*, created_at, updated_at\* | One row per placed order (FR-4.10, FR-4.11). user_id is null for a guest-checkout order (FR-3.7). contact_email is the recipient of every order email: the access token's email claim for a registered customer, or the guest's contact email. status follows Table 6-6. |
-| order_items | id (PK, UUID), order_id (FK → orders.id), product_id (logical reference to search products.id), product_name\*, quantity, unit_price | unit_price and product_name are copied from the cart line (unit_price_snapshot and name) at confirmation and are immutable thereafter (SRS §3.4; STP TC-DB-004). product_id existence is confirmed by the guarded inventory decrement in the same transaction (§5.5). |
-| payments | id (PK, UUID), order_id (FK → orders.id), gateway_reference, method, status, amount, card_brand\*, card_last4\*, created_at\* | Correlates to the external gateway transaction. No full card number, CVV, or payment token is stored (SRS §3.6.3). status follows Table 6-5. |
+| order_items | id (PK, UUID), order_id (FK → orders.id), position\*, product_id (logical reference to search products.id), product_name\*, quantity, unit_price, line_total\* | position (unique per order) keeps the cart's line order; line_total is quantity × unit_price (Table 6-7). unit_price and product_name are copied from the cart line (cart_items.unit_price_snapshot and cart_items.product_name_snapshot, exposed by CART-INT-01 as unitPriceSnapshot and name) at confirmation and are immutable thereafter (SRS §3.4; STP TC-DB-004). product_id existence is confirmed by the guarded inventory decrement in the same transaction (§5.5). |
+| payments | id (PK, UUID), order_id (FK → orders.id), gateway_reference, method, status, amount, card_brand\*, card_last4\*, created_at\* | Correlates to the external gateway transaction. card_brand and card_last4 are the only card data persisted; no full card number, CVV, expiry date, or payment token is stored (SRS §3.6.3). status follows Table 6-5. |
 | order_shipping_addresses\* | id (PK, UUID), line1, line2, city, region, postal_code, country, source_address_id (nullable), created_at | Immutable point-in-time copy of the shipping address, written once at confirmation and referenced by orders.shipping_address_id (SDD §3.3). Owned and written only by the Checkout/Order Service; never written to the Auth Service's addresses table, whose user_id is NOT NULL (Auth Service ICD Table 5-5). source_address_id records, for information only, the saved address it was copied from (logical reference, not a foreign key). Later edits to or deletion of a saved address (AUTH-EXT-12, AUTH-EXT-13) cannot alter or orphan a placed order. |
-| checkout_sessions\* | id (PK, UUID), cart_id (logical reference to cart carts.id), user_id (nullable), step, shipping_address (JSON), contact_email, payment_method, payment_token_ref, card_brand, card_last4, summary_version, expires_at, created_at, updated_at | Backs §4.2 step sequencing. At most one non-terminal row per cart_id (partial unique index). payment_token_ref is deleted on confirmation or expiry. |
+| checkout_sessions\* | id (PK, UUID), cart_id (logical reference to cart carts.id), user_id (nullable), session_token_hash (nullable), step, shipping_address (JSON), source_address_id (nullable), contact_email, payment_method, payment_token_ref, card_brand, card_last4, summary_version, expires_at, created_at, updated_at | Backs §4.2 step sequencing. At most one non-terminal row per cart_id (partial unique index on cart_id where step is not CONFIRMED or EXPIRED). user_id (registered) or session_token_hash (SHA-256 of a guest's X-Cart-Session-Token) records the identity that opened the session at CHK-EXT-01, so that CHK-EXT-03 can locate the session without resolving the cart (§4.1), and CHK-EXT-04 and CHK-EXT-05 find the session for the acting cart by the same identity; exactly one of the two is set. session_token_hash is the same SHA-256 the Cart Service stores (Cart Service ICD §4); the raw token is never stored. source_address_id (UUID, nullable; added by the service's second migration) is the saved address (auth addresses.id) a registered user chose at CHK-EXT-01 (FR-4.4), kept until confirmation and then copied into order_shipping_addresses.source_address_id; it is a logical reference for information only (no foreign key) and is null for an address entered at checkout. card_brand and card_last4 are the only card data held. payment_token_ref is set to null on confirmation or expiry. |
 | order_status_history\* | id (PK, UUID), order_id (FK → orders.id), from_status, to_status, reason, changed_at | Append-only audit of every lifecycle transition (FR-4.14); backs statusHistory in CHK-EXT-07. |
-| idempotency_keys\* | key (PK, UUID), identity_ref, request_hash, response_status, response_body (JSON), created_at, expires_at | Backs CHK-EXT-05 replay semantics (§9.6). Rows expire after 24 hours. |
+| idempotency_keys\* | key (PK, UUID), identity_ref, request_hash, response_status, response_body (JSON), created_at, expires_at | Backs CHK-EXT-05 replay semantics (§9.6). A row is written only for a successful confirmation, inside the §4.3 transaction, so response_status is always 201 and response_body is the original confirmation; failed attempts are not stored. Rows expire after 24 hours. |
 
 *\* Supporting element not enumerated in the SRS §3.4 minimum data model (see §1.6).*
 
-The confirmation transaction of §4.3 runs at the READ COMMITTED isolation level with explicit row locks: the carts row is locked first, then products rows in ascending product_id order, which gives every concurrent confirmation the same lock order and prevents deadlocks. The Checkout/Order Service writes outside its own schema in two transactions (SDD §3.3): this confirmation transaction locks and clears the originating cart in the cart schema (CART-INT-02) and decrements products.inventory_count in the search schema (§5.5), and the cancellation transaction of CHK-INT-01 restores products.inventory_count (§5.5). All services connect to the database with the same role. Parameterized queries are used exclusively for all access (§9.4). Schema changes are applied through versioned migration scripts (SRS §3.6.4; STP TC-MAINT-002).
+The confirmation transaction of §4.3 runs at the READ COMMITTED isolation level with explicit row locks: the carts row is locked first, then products rows in ascending product_id order, which gives every concurrent confirmation the same lock order and prevents deadlocks. The Checkout/Order Service writes outside its own schema in two transactions (SDD §3.3): this confirmation transaction locks and clears the originating cart in the cart schema (CART-INT-02) and decrements products.inventory_count in the search schema (§5.5), and the cancellation transaction of CHK-INT-01 restores products.inventory_count (§5.5). These cross-schema statements are schema-qualified (cart.carts, cart.cart_items, search.products). All services connect to the database with the same role. Parameterized queries are used exclusively for all access (§9.4). Schema changes are applied only through the service's versioned migration scripts (SRS §3.6.4; STP TC-MAINT-002).
 
 ## 5.3 Consumed Interface: Checkout/Order Service → Cart Service (Order Conversion)
 
@@ -790,11 +804,11 @@ The Checkout/Order Service is a consumer, not the owner, of this interface; its 
 | **Attribute** | **Value** |
 |----|----|
 | Owning ICD | FreshCart Cart Service ICD, §5.4, interfaces CART-INT-01 and CART-INT-02 |
-| Invocation | CART-INT-01: GET /internal/carts/current, forwarding the client's Authorization and/or X-Cart-Session-Token headers; the response's cartId is recorded in the checkout session. CART-INT-02: inside the §4.3 transaction, SELECT … FOR UPDATE on the carts row, then UPDATE carts SET status = 'CONVERTED' WHERE id = :cartId AND status = 'ACTIVE' and DELETE FROM cart_items WHERE cart_id = :cartId. |
+| Invocation | CART-INT-01: GET /internal/carts/current with the X-Internal-Key header, forwarding the client's Authorization and/or X-Cart-Session-Token headers; the response's cartId is recorded in the checkout session. CART-INT-02: inside the §4.3 transaction, SELECT … FOR UPDATE on the cart.carts row, then UPDATE cart.carts SET status = 'CONVERTED' WHERE id = :cartId AND status = 'ACTIVE' (zero rows updated → CART_ALREADY_CONVERTED) and DELETE FROM cart.cart_items WHERE cart_id = :cartId. |
 | Authentication | CART-INT-01: X-Internal-Key header plus the forwarded customer credential (§9.5). CART-INT-02: executed on the Checkout/Order Service's own database connection inside the §4.3 transaction (Cart Service ICD §5.2). |
-| Invoked By | CART-INT-01: CHK-EXT-01 (empty-cart check), CHK-EXT-04 (summary), and CHK-EXT-05 (before authorization). CART-INT-02: CHK-EXT-05, inside the §4.3 transaction. |
-| Response Fields Consumed | cartId, status, items\[\].id, items\[\].productId, items\[\].name, items\[\].quantity, items\[\].unitPriceSnapshot, items\[\].lineTotal, subtotal |
-| Failure Handling | CART-INT-01: no ACTIVE cart (404 CART_NOT_FOUND) → 401 UNAUTHORIZED for a guest token or 409 CART_EMPTY for a registered user; no items → 409 CART_EMPTY; inventory short → 409 INSUFFICIENT_INVENTORY; Cart Service unreachable → 502 DEPENDENCY_UNAVAILABLE. CART-INT-02: zero rows updated → rollback, void, 409 CART_ALREADY_CONVERTED; any error rolls back the whole transaction, so no order exists without a cleared cart and no cart is cleared without an order. |
+| Invoked By | CART-INT-01: CHK-EXT-01 (empty-cart check), CHK-EXT-04 (summary), and CHK-EXT-05 (before authorization), each outside any database transaction; CHK-EXT-02 and CHK-EXT-03 do not invoke it (§4.1). CART-INT-02: CHK-EXT-05, inside the §4.3 transaction. |
+| Response Fields Consumed | cartId, status, items\[\].id, items\[\].productId, items\[\].name (from cart_items.product_name_snapshot), items\[\].quantity, items\[\].unitPriceSnapshot, items\[\].lineTotal, subtotal |
+| Failure Handling | CART-INT-01: no ACTIVE cart (404 CART_NOT_FOUND) → 401 UNAUTHORIZED for a guest token or 409 CART_EMPTY for a registered user; no items → 409 CART_EMPTY; inventory short (409 INSUFFICIENT_INVENTORY) → 409 INSUFFICIENT_INVENTORY with the same details.productIds; 401 (the forwarded access token was rejected) → 401 UNAUTHORIZED; Cart Service unreachable, no answer within 5 seconds, or any other non-OK response → 502 DEPENDENCY_UNAVAILABLE. CART-INT-02: zero rows updated → rollback, void, 409 CART_ALREADY_CONVERTED; any error rolls back the whole transaction, so no order exists without a cleared cart and no cart is cleared without an order. |
 
 Because the carts row is locked for the duration of the transaction, two concurrent confirmations of the same cart are serialized: the second observes status CONVERTED and fails with 409 CART_ALREADY_CONVERTED, or, if it carries the same Idempotency-Key, receives the replayed result of the first (§9.6).
 
@@ -804,8 +818,8 @@ The Checkout/Order Service relates to three capabilities owned by the Auth Servi
 
 | **Capability** | **Owning ICD Reference** | **Use by Checkout/Order Service** | **Failure Handling** |
 |----|----|----|----|
-| Saved-address retrieval | Auth Service ICD §4.5, AUTH-INT-01 | Invoked as GET /internal/auth/addresses/{addressId} with the X-Internal-Key header and the customer's forwarded access token, by CHK-EXT-01 when savedAddressId is supplied (FR-4.4). The returned fields are copied into the checkout session and, at confirmation, into order_shipping_addresses (§5.2). | 403 FORBIDDEN (returned whether the address does not exist or belongs to another user) is surfaced unchanged; Auth Service unreachable → 502 DEPENDENCY_UNAVAILABLE. |
-| JWT verification | Auth Service ICD §4.3, Tables 5-1 and 5-2 | The shared JWT Verification Middleware verifies signature (RS256, JWT_PUBLIC_KEY), exp, and token_type = "access" on every request to §5.1 that carries an Authorization header, and exposes sub for ownership checks (§9.3) and email, which is copied into orders.contact_email at confirmation (§5.8). | Any verification failure → 401 UNAUTHORIZED. |
+| Saved-address retrieval | Auth Service ICD §4.5, AUTH-INT-01 | Invoked as GET /internal/auth/addresses/{addressId} with the X-Internal-Key header and the customer's forwarded access token, by CHK-EXT-01 when savedAddressId is supplied (FR-4.4). The returned fields are copied into the checkout session and, at confirmation, into order_shipping_addresses (§5.2). | 403 FORBIDDEN (returned whether the address does not exist or belongs to another user) is surfaced unchanged; Auth Service unreachable or any other non-OK response → 502 DEPENDENCY_UNAVAILABLE. |
+| JWT verification | Auth Service ICD §4.3, Tables 5-1 and 5-2 | The shared JWT Verification Middleware verifies signature (RS256 only, JWT_PUBLIC_KEY), exp (required), iss = "freshcart-auth-service", and token_type = "access" on every request to §5.1 that carries an Authorization header, and exposes sub for ownership checks (§9.3) and email, which is copied into orders.contact_email at confirmation (§5.8). | Any verification failure — missing (where required), malformed, bad signature, wrong issuer or type, expired, or no email claim — → 401 UNAUTHORIZED (SDD §5.4). |
 | Guest account creation (FR-3.8) | Auth Service ICD §4.1, AUTH-EXT-01 | Not invoked by the Checkout/Order Service. CHK-EXT-05 returns accountCreationOffer; the client calls AUTH-EXT-01 directly if the guest accepts. | Not applicable. |
 
 ## 5.5 Cross-Schema Write: Checkout/Order Service → Product Search Service (Inventory Decrement and Restore)
@@ -833,14 +847,16 @@ The Payment Integration Adapter is a sub-component encapsulated within the Check
 | authorize | checkoutAttemptKey, amount, currency, paymentToken | { approved: Boolean, gatewayReference, declineCategory } | CHK-EXT-05, before the §4.3 transaction opens |
 | void | checkoutAttemptKey or orderId, gatewayReference (if known) | Boolean | CHK-INT-01 on transition to CANCELLED; CHK-EXT-05 after a gateway timeout or a failed order transaction |
 
+describeToken returns the card brand and last four digits only (no expiry date). A decline is a normal authorize result (approved = false with a declineCategory), and a void the gateway does not accept returns false; the adapter raises an error only for TIMEOUT, UNAVAILABLE (including an open circuit breaker), and PAYMENT_TOKEN_INVALID (§5.6.3). The checkoutAttemptKey is the SHA-256 of the checkout session identifier concatenated with the client's Idempotency-Key.
+
 ### 5.6.2 External Call Constraints
 
 | **Attribute** | **Value** |
 |----|----|
 | Protocol | HTTPS, TLS 1.2 or higher (SRS §3.1.3) |
 | Credentials | Gateway API credentials supplied via PAYMENT_GATEWAY\_\* environment variables, never hard-coded (SRS §3.5) |
-| Timeout | PAYMENT_GATEWAY_TIMEOUT_MS, default 10,000 ms per call; bounds how long CHK-EXT-05 waits for authorization. No database transaction is open during the call (SDD §3.4, step 1). |
-| Circuit Breaker | Opens after 5 consecutive failures or timeouts within 60 seconds; while open, calls fail immediately with PAYMENT_GATEWAY_UNAVAILABLE; half-opens after 30 seconds. All thresholds configurable (SDD §4.4; NFR §3.6.1). |
+| Timeout | PAYMENT_GATEWAY_TIMEOUT_MS, default 10,000 ms per call (describeToken, authorize, and void); bounds how long CHK-EXT-05 waits for authorization. No database transaction is open during the call (SDD §3.4, step 1). |
+| Circuit Breaker | Applies to every adapter call, including void. Opens after 5 failures or timeouts within a 60-second window; while open, calls fail immediately with PAYMENT_GATEWAY_UNAVAILABLE; half-opens after 30 seconds. All thresholds configurable through PAYMENT_GATEWAY_CB_FAILURES (default 5), PAYMENT_GATEWAY_CB_WINDOW_MS (default 60,000), and PAYMENT_GATEWAY_CB_OPEN_MS (default 30,000) (SDD §4.4; NFR §3.6.1). |
 | Idempotency | The checkout attempt key is sent as the gateway idempotency key on authorize and on any void of that authorization made by CHK-EXT-05; orderId is used on a void once an order exists (CHK-INT-01). A retried call therefore cannot create a second authorization (SDD §3.4). |
 | Data Minimization | Only the payment token, amount, currency, checkout attempt key or order identifier, and gateway reference are exchanged. Raw card data never transits the adapter (SRS §3.6.3; STP TC-SEC-004). |
 | Traces To | FR-4.5, FR-4.6, FR-4.7, FR-4.8, SRS §3.1.3, §3.6.1, §3.6.3; STP TC-CHK-007, TC-CHK-008, TC-CHK-009, TC-CHK-010, TC-CHK-011, TC-CHK-012, TC-CHK-013, TC-INT-001, TC-INT-002, TC-SEC-004 |
@@ -899,8 +915,8 @@ FR-4.14 requires the system to track and expose an order's status through its li
 | **Attribute** | **Value** |
 |----|----|
 | Direction | Administrative / Fulfilment Tooling → Checkout/Order Service |
-| Authentication Required | Yes (X-Internal-Key header; see §9.5). Not exposed through the API Gateway. How the administrative tooling authenticates its human operators is out of scope (SRS §2.3). |
-| Traces To | FR-4.14, FR-4.16, FR-4.17; STP TC-CHK-021, TC-CHK-022, TC-CHK-024, TC-CHK-025 |
+| Authentication Required | Yes (X-Internal-Key header only; no customer credential is forwarded or required; see §9.5). Not exposed through the API Gateway. How the administrative tooling authenticates its human operators is out of scope (SRS §2.3). |
+| Traces To | FR-4.14, FR-4.16, FR-4.17; STP TC-CHK-021, TC-CHK-022, TC-CHK-024, TC-CHK-025, TC-INT-008 |
 
 Validates the requested transition against Table 6-6 and applies it. A transition to CANCELLED first voids the authorization through the Payment Integration Adapter, outside any database transaction, and then, in one short transaction, records the status change, sets payments.status to VOIDED, and restores inventory (§5.5); as at order placement (§4.3), no gateway call is made while rows are locked. If the void fails, nothing changes. No other transition has a payment effect, because the gateway is a stub and no payment is captured in this release. After commit, ORDER_STATUS_CHANGED is dispatched to the customer (§5.8).
 
@@ -913,14 +929,15 @@ Validates the requested transition against Table 6-6 and applies it. A transitio
 }
 ```
 
-**Output:**
+**Success Response:**
 
 ```json
+200 OK
 {
   "orderId": "UUID",
-  "previousStatus": "PLACED",
   "status": "PROCESSING",
-  "statusUpdatedAt": "ISO-8601 datetime"
+  "previousStatus": "PLACED",
+  "updatedAt": "ISO-8601 datetime"
 }
 ```
 
@@ -928,13 +945,16 @@ Validates the requested transition against Table 6-6 and applies it. A transitio
 
 | **HTTP Status and Error Code** | **Condition** |
 |----|----|
-| 400 VALIDATION_ERROR | orderId is not a well-formed UUID, or newStatus is not a Table 6-6 value. |
-| 401 UNAUTHORIZED | The X-Internal-Key header is missing or wrong. |
+| 400 VALIDATION_ERROR | orderId is not a well-formed UUID; newStatus is missing or is not one of PROCESSING, SHIPPED, DELIVERED, or CANCELLED (any other value, including PLACED, is rejected here); reason is not a string of at most 500 characters (null is accepted as absent); or the body contains any other field. |
+| 401 UNAUTHORIZED | The X-Internal-Key header is missing or wrong (message "A valid X-Internal-Key header is required."). Checked before anything else, including parsing the body. |
 | 404 ORDER_NOT_FOUND | No order with the given identifier exists. |
-| 409 INVALID_STATUS_TRANSITION | The transition from the current status to newStatus is not permitted by Table 6-6. |
-| 502 PAYMENT_GATEWAY_UNAVAILABLE | The gateway could not be reached to void the authorization on a transition to CANCELLED; nothing is changed. |
+| 409 INVALID_STATUS_TRANSITION | The transition from the current status to newStatus is not permitted by Table 6-6; details.currentStatus and details.newStatus name the two statuses. The check is made before any void and repeated after the orders row is locked. |
+| 502 PAYMENT_GATEWAY_UNAVAILABLE | The gateway could not be reached to void the authorization on a transition to CANCELLED, its circuit breaker is open, or it did not accept the void (void returned false); nothing is changed. |
+| 504 PAYMENT_GATEWAY_TIMEOUT | The void on a transition to CANCELLED did not complete within PAYMENT_GATEWAY_TIMEOUT_MS; nothing is changed. |
 
-**Side Effects / Internal Interactions:** On cancellation, first invokes the Payment Integration Adapter void operation (§5.6). Then, in one transaction, locks the orders row, updates orders.status and orders.updated_at, appends an order_status_history row, and, on cancellation, sets payments.status to VOIDED and restores inventory (§5.5). Dispatches ORDER_STATUS_CHANGED after commit (§5.8).
+**Side Effects / Internal Interactions:** On cancellation, first invokes the Payment Integration Adapter void operation (§5.6). Then, in one transaction, locks the orders row, updates orders.status and orders.updated_at, appends an order_status_history row, and, on cancellation, sets payments.status to VOIDED and restores inventory (§5.5). Dispatches ORDER_STATUS_CHANGED after commit (§5.8). A transition to CANCELLED, which calls the gateway, returns Server-Timing: gateway;dur=\<ms\> on every response produced after the void call (200, 502, 504, or a 409 from the re-check under the lock) (§8); other transitions make no gateway call and carry no Server-Timing header.
+
+**Known limitation (cancellation racing another transition).** Because the void is made before the transaction opens (so that no gateway call is made while the orders row is locked), a concurrent transition can win the order lock between the void and the transaction. For example, if a cancellation of a PROCESSING order races a transition to SHIPPED and the SHIPPED transition commits first, the cancellation's re-check under the lock returns 409 INVALID_STATUS_TRANSITION and changes nothing in the database, but the authorization has already been voided at the gateway: the order is SHIPPED with its payment still recorded as AUTHORIZED while the gateway holds no authorization. This is acceptable in this release because the Payment Gateway is a stub that holds no funds and nothing is captured. A real gateway would require the order's payment to be re-authorized or the discrepancy to be found and resolved by reconciliation.
 
 ![Diagram](../images/icd-checkout-order-service/media/image1.png)
 
@@ -993,9 +1013,11 @@ Returned by CHK-EXT-05 and CHK-EXT-07; CHK-EXT-06 returns the summary subset sho
 | id | UUID | Primary key. |
 | order_id | UUID (FK) | References orders.id. |
 | product_id | UUID (logical reference) | Logical reference to the Product Search Service's products.id; not FK-enforced (SDD §3.3). Existence is confirmed by the guarded inventory decrement (§5.5). |
-| product_name\* | string | Copied from the cart line's name at confirmation; immutable thereafter. |
+| product_name\* | string | Copied from the cart line's name (cart_items.product_name_snapshot) at confirmation; immutable thereafter. |
 | quantity | integer | ≥ 1; copied from the cart item. |
 | unit_price | numeric(12,2) | Copied from cart_items.unit_price_snapshot at confirmation; immutable thereafter and unaffected by later catalog price changes (SRS §3.4; STP TC-DB-004). |
+| position\* | integer | The line's position in the order (0-based, unique per order), preserving the cart's line order. |
+| line_total\* | numeric(12,2) | quantity × unit_price (Table 6-7); immutable. |
 
 ## 6.5 Payment Entity (Table 6-5)
 
@@ -1007,7 +1029,7 @@ Returned by CHK-EXT-05 and CHK-EXT-07; CHK-EXT-06 returns the summary subset sho
 | method | enum | A value returned by CHK-EXT-02 (e.g., CARD, DIGITAL_WALLET). |
 | status | enum | AUTHORIZED (set at confirmation) or VOIDED (set on transition to CANCELLED). No capture is performed in this release. Declined attempts are rolled back and not persisted. |
 | amount | numeric(12,2) | Equal to orders.total. |
-| card_brand\*, card_last4\* | string, nullable | Display attributes only; the full card number is never stored (SRS §3.6.3). |
+| card_brand\*, card_last4\* | string, nullable | Display attributes only and the only card data persisted; the full card number, CVV, and expiry date are never stored (SRS §3.6.3). |
 
 ## 6.6 Order Status Lifecycle (Table 6-6)
 
@@ -1047,25 +1069,27 @@ Per SDD §5.4 and NFR §3.6.1, every Checkout/Order Service interface returns er
 }
 ```
 
+In addition to the conditions listed in each endpoint's error table, 500 INTERNAL_ERROR (unexpected server-side failure) and 503 SERVICE_UNAVAILABLE (database unreachable; no change was made and the request may be retried) apply to every endpoint in §5.1 and §5.9, and 429 RATE_LIMITED applies to every public endpoint routed through the API Gateway (§5.1). The Gateway keeps one fixed-window request budget per source IP address, shared across all routed public endpoints of all services (RATE_LIMIT_MAX requests, default 100, per RATE_LIMIT_WINDOW_MS, default 60,000 ms); a request over the budget receives 429 RATE_LIMITED with a Retry-After header (seconds), and every routed response carries RateLimit-Limit, RateLimit-Remaining, and RateLimit-Reset. CHK-INT-01 is never routed by the Gateway and never returns 429. A request body that is not valid JSON returns 400 VALIDATION_ERROR ("The request body could not be parsed as JSON.") on every endpoint that accepts a body.
+
 ## 7.1 Error Code Catalog (Table 7-1)
 
 | **HTTP Status** | **Error Code** | **Meaning** |
 |----|----|----|
 | 400 | VALIDATION_ERROR | A request field, header, path, or query parameter failed format, type, range, or mutual-exclusion validation. |
-| 401 | UNAUTHORIZED | The access token is missing (where required), malformed, or expired, or no credential resolves an active cart. |
+| 401 | UNAUTHORIZED | The access token is missing (where required), malformed, invalid, or expired, with no finer distinction (SDD §5.4); no credential was supplied to a checkout endpoint; a guest session token resolves no ACTIVE guest cart (CHK-EXT-01, CHK-EXT-04, CHK-EXT-05); or the X-Internal-Key header is missing or wrong (CHK-INT-01). |
 | 402 | PAYMENT_DECLINED | The Payment Gateway declined the authorization. |
-| 403 | FORBIDDEN | The referenced saved address or order does not exist or is not owned by the authenticated user (IDOR control); returned uniformly in both cases (§9.3, SDD §5.4). |
+| 403 | FORBIDDEN | The referenced saved address or order does not exist or is not owned by the authenticated user (IDOR control); returned uniformly in both cases, and for a malformed orderId (§9.3, SDD §5.4). |
 | 404 | ORDER_NOT_FOUND | CHK-INT-01 only: no order with the given identifier exists. (Customer-facing order endpoints return 403 FORBIDDEN instead, §9.3.) |
 | 409 | CART_EMPTY | The acting cart has no items. |
 | 409 | CHECKOUT_STEP_OUT_OF_ORDER | A checkout step was attempted before its prerequisite step (§4.2). |
 | 409 | SUMMARY_STALE | The supplied summaryVersion no longer matches the current checkout state. |
-| 409 | INSUFFICIENT_INVENTORY | One or more items cannot be fulfilled in the requested quantity at confirmation. |
+| 409 | INSUFFICIENT_INVENTORY | One or more items cannot be fulfilled in the requested quantity, as reported by the CART-INT-01 re-check or by the inventory decrement at confirmation. |
 | 409 | CART_ALREADY_CONVERTED | The cart has already been converted into an order. |
 | 409 | IDEMPOTENCY_KEY_REUSED | An Idempotency-Key was reused with a different request or identity. |
 | 409 | INVALID_STATUS_TRANSITION | CHK-INT-01 only: the requested status change is not permitted by Table 6-6. |
 | 410 | CHECKOUT_SESSION_EXPIRED | The checkout session has exceeded its lifetime. |
 | 422 | PAYMENT_TOKEN_INVALID | The payment token is unknown, expired, or already used. |
-| 429 | RATE_LIMITED | A client has exceeded the permitted request rate for a given endpoint (general API Gateway control). |
+| 429 | RATE_LIMITED | The source IP address has exceeded its request budget, one budget shared across all public endpoints routed through the API Gateway (general API Gateway control, §7). |
 | 500 | INTERNAL_ERROR | An unexpected server-side failure occurred; no implementation detail is disclosed. |
 | 502 | PAYMENT_GATEWAY_UNAVAILABLE | The Payment Gateway could not be reached or its circuit breaker is open. |
 | 502 | DEPENDENCY_UNAVAILABLE | The Cart Service or Auth Service could not be reached; the request made no change. |
@@ -1086,6 +1110,8 @@ SRS §3.3 assigns a quantitative server-side processing target to checkout submi
 
 The SRS sets no latency target for CHK-EXT-01 through CHK-EXT-04 or for the order-history endpoints; none is imposed by this ICD.
 
+**Gateway timing header.** Every Payment Gateway call is timed and logged, and the elapsed time is returned to the client in the response header Server-Timing: gateway;dur=\<ms\> (milliseconds with one decimal place, summed over all gateway calls made while handling the request), so that gateway processing time can be subtracted when measuring the 2-second target (STP TC-PERF-003). The header is present on any response for which at least one gateway call was made, whether the call succeeded or failed, and absent otherwise: on CHK-EXT-03 once describeToken has been called; on CHK-EXT-05 once authorize has been called (including the void after a timeout or a rolled-back transaction), but not on an idempotent replay or a failure before authorization; and on CHK-INT-01 only for a transition to CANCELLED, once the void has been called. The API Gateway passes the header back to the client.
+
 ## 8.1 Reliability and Graceful Degradation
 
 Per NFR §3.6.1, a failure of any dependency must not leave an order, payment, cart, or inventory record in a partial or inconsistent state:
@@ -1104,15 +1130,15 @@ Per NFR §3.6.1, a failure of any dependency must not leave an order, payment, c
 
 ## 9.1 Transport Security
 
-The client-facing interfaces in §5.1 require HTTPS with TLS 1.2 or higher, terminated at the API Gateway; plaintext client connections are rejected there (SRS §3.6.3; STP TC-SEC-003). The internal routes in §5.3 (CART-INT-01) and §5.4 (AUTH-INT-01) use plain HTTP on the internal container network (SDD §5.3). The external call in §5.6 uses HTTPS once a real payment gateway replaces the stub.
+The client-facing interfaces in §5.1 require HTTPS with TLS 1.2 or higher, terminated at the API Gateway; plaintext client connections are rejected there (SRS §3.6.3; STP TC-SEC-003). The Gateway serves HTTPS (minimum TLS 1.2) when TLS_CERT_PATH and TLS_KEY_PATH are set; without them it serves plain HTTP, which is permitted for development only. The internal routes in §5.3 (CART-INT-01) and §5.4 (AUTH-INT-01) use plain HTTP on the internal container network (SDD §5.3). The external call in §5.6 uses HTTPS once a real payment gateway replaces the stub.
 
 ## 9.2 Payment Data Handling
 
-Full payment card numbers and card security codes never reach FreshCart: they are entered into the Payment Gateway's client-side SDK, which returns a single-use payment token (§5.1, CHK-EXT-03). CHK-EXT-03 rejects any request containing raw card fields without logging the payload. The payment token is held in checkout_sessions only until confirmation or expiry and is never returned in any response, persisted in payments, or written to logs; only brand and last four digits are retained for display (SRS §2.5, §3.6.3; STP TC-SEC-004).
+Full payment card numbers and card security codes never reach FreshCart: they are entered into the Payment Gateway's client-side SDK, which returns a single-use payment token (§5.1, CHK-EXT-03). CHK-EXT-03 rejects any request containing raw card fields without logging the payload. The payment token is held in checkout_sessions only until confirmation or expiry and is never returned in any response, persisted in payments, or written to logs; only card brand and last four digits are retained for display (in checkout_sessions and payments), and no expiry date is held (SRS §2.5, §3.6.3; STP TC-SEC-004).
 
 ## 9.3 Order Ownership and IDOR Controls
 
-Checkout endpoints (CHK-EXT-01 – CHK-EXT-05) accept no cart or order identifier; the acting cart is always implicit in the caller's credential (§4.1), so a caller cannot check out another customer's cart. Order endpoints (CHK-EXT-07, CHK-EXT-08) accept an orderId and enforce ownership by comparing orders.user_id to the JWT's sub claim before any data is returned. Per SDD §5.4, an order that does not exist and an order owned by another user both return the same 403 FORBIDDEN response, so the endpoint cannot be used to discover the existence of other customers' orders. Guest orders (user_id null) are never returned by any §5.1 endpoint. Unauthenticated requests to CHK-EXT-06 – CHK-EXT-08 are rejected with 401 and no data (SRS §3.6.3; STP TC-SEC-006, TC-SEC-007).
+Checkout endpoints (CHK-EXT-01 – CHK-EXT-05) accept no cart or order identifier; the acting cart is always implicit in the caller's credential (§4.1), so a caller cannot check out another customer's cart. Order endpoints (CHK-EXT-07, CHK-EXT-08) accept an orderId and enforce ownership by comparing orders.user_id to the JWT's sub claim before any data is returned. Per SDD §5.4, a malformed orderId, an order that does not exist, and an order owned by another user all return the same 403 FORBIDDEN response, so the endpoint cannot be used to discover the existence of other customers' orders. Guest orders (user_id null) are never returned by any §5.1 endpoint. Unauthenticated requests to CHK-EXT-06 – CHK-EXT-08 are rejected with 401 and no data (SRS §3.6.3; STP TC-SEC-006, TC-SEC-007).
 
 Note: saved addresses resolved through AUTH-INT-01 follow the same rule. The Auth Service returns 403 FORBIDDEN whether the address does not exist or belongs to another user (Auth Service ICD §7.2), and this ICD surfaces that response unchanged.
 
@@ -1122,11 +1148,11 @@ All request bodies, headers, path parameters, and query parameters accepted by �
 
 ## 9.5 Internal Trust Boundary
 
-The Checkout/Order Service's calls to the Cart Service (CART-INT-01) and the Auth Service (AUTH-INT-01) use internal routes over the internal container network that are not exposed through the API Gateway. Each call carries the shared X-Internal-Key header and forwards the customer's own credential (the access token, or for a guest the X-Cart-Session-Token), which the receiving service verifies itself (Auth Service ICD §4.3; SDD §4.5.2). Client requests are verified at the Checkout/Order Service's own boundary (§5.4), and ownership is checked (§9.3), before any internal call is made. The direct writes to the cart and search schemas (CART-INT-02 and §5.5) run on the service's own database connection inside its transactions. CHK-INT-01 is likewise an internal route: it requires the X-Internal-Key header and is never routed by the API Gateway.
+The Checkout/Order Service's calls to the Cart Service (CART-INT-01) and the Auth Service (AUTH-INT-01) use internal routes over the internal container network that are not exposed through the API Gateway. Each call carries the shared X-Internal-Key header (INTERNAL_API_KEY) and, because the receiver resolves and enforces ownership, forwards the customer's own credential (the access token and/or, for a guest, the X-Cart-Session-Token), which the receiving service verifies itself (Auth Service ICD §4.3; SDD §4.5.2). Client requests are verified at the Checkout/Order Service's own boundary (§5.4), and ownership is checked (§9.3), before any internal call is made. The direct writes to the cart and search schemas (CART-INT-02 and §5.5) run on the service's own database connection inside its transactions. CHK-INT-01 is likewise an internal route: it requires the X-Internal-Key header only (no customer credential, since its callers act for no customer), rejects a missing or wrong key with 401 UNAUTHORIZED, and is never routed by the API Gateway (STP TC-INT-008).
 
 ## 9.6 Replay and Double-Submission Protection
 
-CHK-EXT-05 requires an Idempotency-Key header. The first request with a given key is processed and its response is stored in idempotency_keys together with a hash of the request body and the caller identity; any repeat within 24 hours with the same body and identity returns the stored response, and any repeat with a different body or identity returns 409 IDEMPOTENCY_KEY_REUSED. Independently of the key, the row lock on the cart (§4.3) and the cart's CONVERTED status (§5.3) guarantee that one cart can back at most one order, and the gateway idempotency key (§5.6.2) guarantees at most one authorization per checkout attempt.
+CHK-EXT-05 requires an Idempotency-Key header. Only a successful confirmation is stored: its 201 status and response body are written to idempotency_keys, together with a hash of the request body and the caller identity, inside the §4.3 transaction. Any repeat within 24 hours with the same key, body, and identity replays the stored status and body with the header Idempotent-Replayed: true and performs no further processing; any repeat with a different body or identity returns 409 IDEMPOTENCY_KEY_REUSED. Failed attempts are not stored, so a retry after a non-2xx response is processed as a new attempt. Independently of the key, the row lock on the cart (§4.3) and the cart's CONVERTED status (§5.3) guarantee that one cart can back at most one order, and the gateway idempotency key (§5.6.2) guarantees at most one authorization per checkout attempt.
 
 # 10. Requirements Traceability Matrix
 
@@ -1139,9 +1165,9 @@ This matrix maps every interface defined in Sections 4 and 5, and the interface-
 | CHK-EXT-03 | POST /checkout/payment-method | FR-4.1, FR-4.5, FR-4.6 | TC-CHK-001, TC-CHK-002, TC-CHK-003, TC-CHK-007, TC-CHK-008, TC-CHK-009, TC-SEC-004 |
 | CHK-EXT-04 | GET /checkout/summary | FR-4.1, FR-4.9 | TC-CHK-001, TC-CHK-002, TC-CHK-003, TC-CHK-014 |
 | CHK-EXT-05 | POST /checkout/confirm | FR-1.19, FR-3.7 – FR-3.11, FR-4.7, FR-4.8, FR-4.10, FR-4.11, FR-4.12, FR-4.13, FR-4.16 | TC-ACC-031, TC-CART-013, TC-CART-014, TC-CART-015, TC-CART-016, TC-CART-017, TC-CHK-010, TC-CHK-011, TC-CHK-012, TC-CHK-013, TC-CHK-015, TC-CHK-016, TC-CHK-017, TC-CHK-018, TC-CHK-019, TC-CHK-020, TC-CHK-024, TC-INT-001, TC-INT-002, TC-DB-002, TC-DB-004, TC-PERF-003, TC-REL-002 |
-| CHK-EXT-06 | GET /orders | FR-1.20 | TC-ACC-032, TC-SEC-007 |
-| CHK-EXT-07 | GET /orders/{orderId} | FR-1.21 | TC-ACC-033, TC-SEC-006 |
-| CHK-EXT-08 | GET /orders/{orderId}/status | FR-4.14, FR-4.15 | TC-CHK-021, TC-CHK-023, TC-SEC-006 |
+| CHK-EXT-06 | GET /orders | FR-1.20 | TC-ACC-032, TC-SEC-006, TC-SEC-007 |
+| CHK-EXT-07 | GET /orders/{orderId} | FR-1.21 | TC-ACC-033, TC-SEC-006, TC-SEC-007 |
+| CHK-EXT-08 | GET /orders/{orderId}/status | FR-4.14, FR-4.15 | TC-CHK-023, TC-SEC-006, TC-SEC-007 |
 | §4.3 | Order Confirmation Transaction Boundary | FR-3.9 – FR-3.11, FR-4.7, FR-4.8, FR-4.13, SRS §3.4, §3.6.1 | TC-CART-015, TC-CART-016, TC-CART-017, TC-CHK-010, TC-CHK-011, TC-CHK-012, TC-CHK-013, TC-CHK-019, TC-CHK-020, TC-DB-002, TC-REL-002 |
 | §5.2 | Checkout/Order Service ↔ PostgreSQL | SRS §3.4 | TC-INT-006, TC-DB-001, TC-DB-002, TC-DB-004, TC-MAINT-002 |
 | §5.3 | Checkout/Order Service → Cart Service (CART-INT-01, CART-INT-02) | FR-3.9, FR-3.10, FR-3.11 | TC-CART-015, TC-CART-016, TC-CART-017, TC-DB-002 |

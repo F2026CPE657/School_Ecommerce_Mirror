@@ -19,6 +19,7 @@ Version 1.2 \| Document Status: Draft \| Date: October 11, 2026
 | 1.0 | 2026-09-14 | Quality Assurance / Architecture Team | Initial draft, derived from FreshCart SRS v1.0, SDD v1.0, and STP v1.0. |
 | 1.1 | 2026-10-11 | Quality Assurance / Architecture Team | Aligned with SRS v1.1 and SDD v1.1: uniform 403 FORBIDDEN for missing or non-owned addresses (no 404); saved-address table reserved for Auth (order snapshots moved to Checkout); one HTTP status per error code (ONE_TIME_TOKEN_INVALID / ONE_TIME_TOKEN_EXPIRED introduced); "web client" wording; FR references and RTM rows corrected. |
 | 1.2 | 2026-10-11 | Quality Assurance / Architecture Team | Renumbered to SRS v1.2, in which compound functional requirements were split into single requirements and FR-1.14 was removed (cart persistence is now FR-3.5 only). FR references, Traces To rows, and the RTM updated accordingly. STP test case references updated to STP v1.1 numbering. |
+| 1.2 (amended) | 2026-10-26 | Development Team | 401 rows of every bearer-authenticated endpoint split into UNAUTHORIZED (missing token) / TOKEN_INVALID / TOKEN_EXPIRED per Table 6-1 and SDD §5.4; 400 VALIDATION_ERROR added to AUTH-EXT-03/04/05; missing or over-long one-time token on AUTH-EXT-02/07 → 400 ONE_TIME_TOKEN_INVALID; Table 5-3 adds 72-byte UTF-8 maximum; §6 states that 500/503 apply to every endpoint and 429 to every Gateway-routed public endpoint; malformed address ids → uniform 403 FORBIDDEN; PUT /auth/profile and the register/login user object return the full User (incl. contactPhone, createdAt); §4.3 internal-credential rule (X-Internal-Key on every internal call, customer credential forwarded only where the receiver enforces ownership); §4.2 auth_failure_counters key scheme and migration-owned schema; logout accepts an expired refresh token. §4.1 no longer says Gateway routing is unbuilt; §4.2 token columns store a SHA-256 hash. Stage E: §4.1 states the Gateway URL/TLS conditions and the request-body validation rules (trimming, VALIDATION_ERROR details form {fields: {name: message}}, non-object/unparseable body); request bodies and error tables give the implemented field limits (email ≤254, login email/password non-empty, password ≤256 characters before the policy, contactPhone format, address field lengths, line2 and contactPhone nullable, country case-insensitive and stored upper-case, per-country postal formats in Table 5-5), AUTH-EXT-07 check order, and the 423 behaviour; §4.3 lists the iss/claim checks; §6 adds the VALIDATION_ERROR example, the per-source-IP rate-limit budget and headers, and the behaviour for an access token whose account no longer exists (401 UNAUTHORIZED on the profile endpoints); Table 6-1 429 row reworded; §7.1 TLS only when TLS_CERT_PATH/TLS_KEY_PATH are set; §7.4 TRUST_PROXY source-IP rule and the uniquelocal spoofing caveat. |
 
 ## Table of Contents
 
@@ -159,14 +160,16 @@ Table 3-1 summarizes every entity that interfaces with the Auth Service, the nat
 
 ## 4.1 External Interface: Client ↔ Auth Service (via API Gateway)
 
-All endpoints in this section are exposed to the client exclusively through the API Gateway, which terminates TLS 1.2+ and forwards requests to the Auth Service container over the internal network (SDD §2.3, §4.5.1). Gateway routing is designed but not yet built; until it is, the service is reached directly on its own port in development (SDD §2.3). All requests and responses use Content-Type: application/json, per SRS §3.1.4. Authenticated endpoints require a bearer JWT access token in the Authorization header, in the form Authorization: Bearer \<access_token\>.
+All endpoints in this section are exposed to the client exclusively through the API Gateway, which routes /auth/\* to the Auth Service container over the internal network and appends the client's IP address to X-Forwarded-For (SDD §2.3, §4.5.1). In production the Gateway terminates TLS 1.2+; in the integration environment the Gateway listens on http://localhost:8080 and serves HTTPS (TLS 1.2+) only when TLS_CERT_PATH and TLS_KEY_PATH are set, otherwise plain HTTP (development only). In development the service can also be reached directly on its own port (3001) (SDD §2.3). All requests and responses use Content-Type: application/json, per SRS §3.1.4. Authenticated endpoints require a bearer JWT access token in the Authorization header, in the form Authorization: Bearer \<access_token\>.
+
+**Request-body validation (all endpoints in this section).** String fields are trimmed of surrounding whitespace before their length and format checks (passwords and refresh tokens are taken as is). A field that fails validation yields 400 VALIDATION_ERROR with message "One or more fields are invalid." and details of the form {"fields": {"\<fieldName\>": "\<problem\>"}}, listing every failed field at once (for example {"fields": {"email": "must be a valid email address", "password": "must contain a symbol"}}). A body that is not a JSON object (missing, an array, or sent without Content-Type: application/json) yields 400 VALIDATION_ERROR "The request body must be a JSON object." and a body that cannot be parsed as JSON, or exceeds 16 KB, yields 400 VALIDATION_ERROR "The request body could not be parsed as JSON."; both with details {}. AUTH-EXT-02 and AUTH-EXT-07 report an unreadable body or missing token as 400 ONE_TIME_TOKEN_INVALID instead.
 
 ### 4.1.1 Base Path and Conventions
 
 | **Attribute**      | **Value**                                  |
 |--------------------|--------------------------------------------|
 | Base Path          | /auth                                      |
-| Protocol           | HTTPS, TLS 1.2 or higher (SRS §3.1.4)      |
+| Protocol           | HTTPS, TLS 1.2 or higher, at the API Gateway (SRS §3.1.4); plain HTTP only in development (see above) |
 | Content-Type       | application/json (request and response)    |
 | Character Encoding | UTF-8                                      |
 | Date/Time Format   | ISO-8601, UTC (e.g., 2026-09-14T18:30:00Z) |
@@ -193,11 +196,13 @@ Content-Type: application/json
 
 ```json
 {
-  "email": "string, required, RFC 5322 format",
+  "email": "string, required, well-formed address (local@domain.tld), at most 254 characters",
   "password": "string, required, see password policy (Table 5-3)",
   "displayName": "string, required, 1-100 characters"
 }
 ```
+
+The email is trimmed and lower-cased before it is stored, so uniqueness is case-insensitive.
 
 **Success Response:**
 
@@ -209,16 +214,19 @@ Content-Type: application/json
     "email": "string",
     "displayName": "string",
     "emailVerified": false,
+    "contactPhone": null,
     "createdAt": "ISO-8601 datetime"
   }
 }
 ```
 
+The user object is the full User representation, identical in shape to the AUTH-EXT-08 response.
+
 **Error Responses:**
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
-| 400 | VALIDATION_ERROR | A required field is missing, the email is malformed, or the password fails the complexity policy. |
+| 400 | VALIDATION_ERROR | The body is not a JSON object; a required field is missing, empty, or not a string; the email is malformed or longer than 254 characters; the display name is longer than 100 characters; or the password fails the complexity policy (Table 5-3). |
 | 409 | EMAIL_ALREADY_EXISTS | The submitted email address is already associated with an existing account. |
 
 **Side Effects / Internal Interactions:** On success, invokes the Notification Component (§4.4) to dispatch an email-verification message containing a time-limited verification token to the supplied address.
@@ -261,7 +269,7 @@ Content-Type: application/json
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
-| 400 | ONE_TIME_TOKEN_INVALID | The token is malformed, unknown, or does not correspond to a pending verification. |
+| 400 | ONE_TIME_TOKEN_INVALID | The token is missing, longer than 512 characters, malformed, unknown, or does not correspond to a pending verification. |
 | 410 | ONE_TIME_TOKEN_EXPIRED | The token has expired or has already been used (single-use enforcement). |
 
 **Side Effects / Internal Interactions:** Sets Users.email_verified = true. No further notification is dispatched.
@@ -286,8 +294,8 @@ Content-Type: application/json
 
 ```json
 {
-  "email": "string, required",
-  "password": "string, required"
+  "email": "string, required, 1-254 characters (not format-checked; trimmed and lower-cased)",
+  "password": "string, required, 1-256 characters"
 }
 ```
 
@@ -304,17 +312,22 @@ Content-Type: application/json
     "id": "UUID",
     "email": "string",
     "displayName": "string",
-    "emailVerified": true
+    "emailVerified": true,
+    "contactPhone": "string | null",
+    "createdAt": "ISO-8601 datetime"
   }
 }
 ```
+
+The user object is the full User representation, identical in shape to the AUTH-EXT-08 response.
 
 **Error Responses:**
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
+| 400 | VALIDATION_ERROR | The request body is missing or is not a JSON object; email or password is missing or not a string; the email is empty (after trimming) or longer than 254 characters; or the password is empty or longer than 256 characters. A validation failure is not counted as a failed login. |
 | 401 | INVALID_CREDENTIALS | The email/password combination is invalid. Never distinguishes an unknown email from an incorrect password. |
-| 423 | ACCOUNT_LOCKED | Three or more consecutive authentication failures have been recorded for this account or source; retry is throttled for **a configurable cool-down period.** |
+| 423 | ACCOUNT_LOCKED | Three or more consecutive authentication failures have been recorded for this account or source; retry is throttled for **a configurable cool-down period.** While either lock is active, every login for that account or from that source IP is refused with this code, even with the correct password (§7.4). |
 
 **Side Effects / Internal Interactions:** On success, resets the failed-attempt counter for the account and source IP. On failure, increments both counters.
 
@@ -357,6 +370,7 @@ Content-Type: application/json
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
+| 400 | VALIDATION_ERROR | The request body is missing or is not a JSON object, or refreshToken is missing or not a string. |
 | 401 | TOKEN_INVALID | The refresh token is malformed, has an invalid signature, or has been revoked (e.g., by logout). |
 | 401 | TOKEN_EXPIRED | The refresh token's exp claim has passed. |
 
@@ -397,8 +411,10 @@ Authorization: Bearer <accessToken>
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
-| 401 | UNAUTHORIZED | The access token is missing, malformed, or expired. |
-| 401 | TOKEN_INVALID | The refresh token is malformed, has an invalid signature, has been revoked, or does not belong to the authenticated user. |
+| 400 | VALIDATION_ERROR | The request body is missing or is not a JSON object, or refreshToken is missing or not a string. |
+| 401 | UNAUTHORIZED | No access token is presented (Authorization header missing or not a Bearer credential). |
+| 401 | TOKEN_INVALID | The access token is malformed, has an invalid signature, or is not an access token (token_type ≠ "access"); or the refresh token is malformed, has an invalid signature, has been revoked, or does not belong to the authenticated user. An expired but otherwise valid refresh token is accepted and revoked. |
+| 401 | TOKEN_EXPIRED | The access token's exp claim has passed. |
 
 **Side Effects / Internal Interactions:** Marks the refresh token's jti as revoked in the Auth Service database (§4.2).
 
@@ -422,7 +438,7 @@ Content-Type: application/json
 
 ```json
 {
-  "email": "string, required"
+  "email": "string, required, well-formed address, at most 254 characters"
 }
 ```
 
@@ -439,7 +455,7 @@ Content-Type: application/json
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
-| 400 | VALIDATION_ERROR | The submitted email is syntactically malformed. |
+| 400 | VALIDATION_ERROR | The body is not a JSON object, or the email is missing, empty, not a string, syntactically malformed, or longer than 254 characters. |
 
 **Side Effects / Internal Interactions:** If the account exists, invokes the Notification Component (§4.4) to dispatch a password-reset email.
 
@@ -481,9 +497,11 @@ Content-Type: application/json
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
-| 400 | ONE_TIME_TOKEN_INVALID | The token is malformed or unknown. |
+| 400 | ONE_TIME_TOKEN_INVALID | The token is missing, longer than 512 characters, malformed, or unknown (an unreadable or non-object body counts as a missing token). |
 | 410 | ONE_TIME_TOKEN_EXPIRED | The token has expired or has already been used. |
-| 400 | VALIDATION_ERROR | The new password fails the complexity policy. |
+| 400 | VALIDATION_ERROR | newPassword is missing, empty, not a string, or longer than 256 characters, or it fails the complexity policy (Table 5-3); details.fields.newPassword lists every rule broken. A policy failure leaves the token unused. |
+
+Checks are applied in this order: token shape (400 ONE_TIME_TOKEN_INVALID), newPassword present (400 VALIDATION_ERROR), token lookup (400 ONE_TIME_TOKEN_INVALID / 410 ONE_TIME_TOKEN_EXPIRED), then the complexity policy (400 VALIDATION_ERROR).
 
 **Side Effects / Internal Interactions:** Updates Users.password_hash and revokes all outstanding refresh tokens for the account, forcing re-authentication on all devices.
 
@@ -521,7 +539,9 @@ Authorization: Bearer <accessToken>
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
-| 401 | UNAUTHORIZED | The access token is missing, malformed, or expired. |
+| 401 | UNAUTHORIZED | No access token is presented (Authorization header missing or not a Bearer credential), or the token's account no longer exists (§6). |
+| 401 | TOKEN_INVALID | The access token is malformed, has an invalid signature, or is not an access token (token_type ≠ "access"). |
+| 401 | TOKEN_EXPIRED | The access token's exp claim has passed. |
 | 403 | EMAIL_NOT_VERIFIED | The account's email address has not yet been verified through AUTH-EXT-02 (FR-1.6). The Auth Service checks users.email_verified at request time, so a token issued before verification does not need to be refreshed. |
 
 ### AUTH-EXT-09 PUT /auth/profile — Update Profile
@@ -545,10 +565,12 @@ Authorization: Bearer <accessToken>
 
 ```json
 {
-  "displayName": "string, optional",
-  "contactPhone": "string, optional"
+  "displayName": "string, optional, 1-100 characters",
+  "contactPhone": "string | null, optional; null clears it"
 }
 ```
+
+A field that is omitted is left unchanged. contactPhone, after trimming, must be at most 32 characters and match `^\+?[0-9][0-9 ()\-.]{2,31}$` (an optional leading "+", then a digit, then at least two more digits, spaces, parentheses, hyphens, or periods); it is stored as sent (trimmed), not normalized. displayName may not be null.
 
 **Success Response:**
 
@@ -558,17 +580,22 @@ Authorization: Bearer <accessToken>
   "id": "UUID",
   "email": "string",
   "displayName": "string",
+  "emailVerified": true,
   "contactPhone": "string | null",
-  "emailVerified": true
+  "createdAt": "ISO-8601 datetime"
 }
 ```
+
+Returns the full updated profile, in the same shape as AUTH-EXT-08.
 
 **Error Responses:**
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
-| 400 | VALIDATION_ERROR | A supplied field fails format validation. |
-| 401 | UNAUTHORIZED | The access token is missing, malformed, or expired. |
+| 400 | VALIDATION_ERROR | The body is not a JSON object, or a supplied field fails validation (displayName empty, longer than 100 characters, or null; contactPhone empty, longer than 32 characters, or not matching the phone format). Checked after the 401/403 conditions. |
+| 401 | UNAUTHORIZED | No access token is presented (Authorization header missing or not a Bearer credential), or the token's account no longer exists (§6). |
+| 401 | TOKEN_INVALID | The access token is malformed, has an invalid signature, or is not an access token (token_type ≠ "access"). |
+| 401 | TOKEN_EXPIRED | The access token's exp claim has passed. |
 | 403 | EMAIL_NOT_VERIFIED | The account's email address has not yet been verified through AUTH-EXT-02 (FR-1.6). The Auth Service checks users.email_verified at request time, so a token issued before verification does not need to be refreshed. |
 
 ### AUTH-EXT-10 GET /auth/addresses — List Saved Addresses
@@ -579,7 +606,7 @@ Authorization: Bearer <accessToken>
 | Authentication Required | Yes (bearer access token) |
 | Traces To | FR-1.16, FR-4.4 (saved-address selection at checkout); STP TC-ACC-026, TC-ACC-027, TC-CHK-006 |
 
-Returns all shipping addresses saved to the authenticated user's profile, for use both in profile management and as the saved-address source consumed by the Checkout/Order Service during checkout (§4.5).
+Returns all shipping addresses saved to the authenticated user's profile, for use both in profile management and as the saved-address source consumed by the Checkout/Order Service during checkout (§4.5). The default address (if any) comes first, then the others oldest first; a user with no saved addresses gets an empty array. Email verification is not required.
 
 **Request Headers:**
 
@@ -611,7 +638,9 @@ Authorization: Bearer <accessToken>
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
-| 401 | UNAUTHORIZED | The access token is missing, malformed, or expired. |
+| 401 | UNAUTHORIZED | No access token is presented (Authorization header missing or not a Bearer credential). |
+| 401 | TOKEN_INVALID | The access token is malformed, has an invalid signature, or is not an access token (token_type ≠ "access"). |
+| 401 | TOKEN_EXPIRED | The access token's exp claim has passed. |
 
 ### AUTH-EXT-11 POST /auth/addresses — Add Saved Address
 
@@ -634,15 +663,17 @@ Authorization: Bearer <accessToken>
 
 ```json
 {
-  "line1": "string, required",
-  "line2": "string, optional",
-  "city": "string, required",
-  "region": "string, required",
-  "postalCode": "string, required",
-  "country": "string, required, ISO 3166-1 alpha-2",
+  "line1": "string, required, 1-200 characters",
+  "line2": "string | null, optional, at most 200 characters (\"\" is stored as null)",
+  "city": "string, required, 1-100 characters",
+  "region": "string, required, 1-100 characters",
+  "postalCode": "string, required, at most 20 characters, format per country (Table 5-5)",
+  "country": "string, required, ISO 3166-1 alpha-2, case-insensitive (stored upper-case)",
   "isDefault": "boolean, optional, default false"
 }
 ```
+
+Field rules are those of Table 5-5. Making an address the default clears the default flag on the user's other addresses in the same statement.
 
 **Success Response:**
 
@@ -664,8 +695,10 @@ Authorization: Bearer <accessToken>
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
-| 400 | VALIDATION_ERROR | A required address field is missing or malformed. |
-| 401 | UNAUTHORIZED | The access token is missing, malformed, or expired. |
+| 400 | VALIDATION_ERROR | The body is not a JSON object, or a required address field is missing, null, empty, or too long, the country is not an assigned ISO 3166-1 alpha-2 code, the postal code does not match the country's format, or isDefault is not a boolean (Table 5-5). |
+| 401 | UNAUTHORIZED | No access token is presented (Authorization header missing or not a Bearer credential). |
+| 401 | TOKEN_INVALID | The access token is malformed, has an invalid signature, or is not an access token (token_type ≠ "access"). |
+| 401 | TOKEN_EXPIRED | The access token's exp claim has passed. |
 
 ### AUTH-EXT-12 PUT /auth/addresses/{addressId} — Update Saved Address
 
@@ -689,14 +722,16 @@ Authorization: Bearer <accessToken>
 ```json
 {
   "line1": "string, optional",
-  "line2": "string, optional",
+  "line2": "string | null, optional; null or \"\" clears it",
   "city": "string, optional",
   "region": "string, optional",
   "postalCode": "string, optional",
-  "country": "string, optional",
+  "country": "string, optional, ISO 3166-1 alpha-2, case-insensitive",
   "isDefault": "boolean, optional"
 }
 ```
+
+Only the fields supplied are changed; each follows the same rules as in AUTH-EXT-11 (Table 5-5), and only line2 may be null. When country or postalCode is supplied, the postal code is validated against the resulting country (the supplied value, or the stored one if omitted). The ownership check (403) is applied before the body is validated (400).
 
 **Success Response:**
 
@@ -708,9 +743,11 @@ Authorization: Bearer <accessToken>
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
-| 400 | VALIDATION_ERROR | A supplied field is malformed. |
-| 401 | UNAUTHORIZED | The access token is missing, malformed, or expired. |
-| 403 | FORBIDDEN | No address with the given identifier is owned by the authenticated user. Returned uniformly whether the address does not exist or belongs to another user, so the response never discloses whether the address exists (§7.2). |
+| 400 | VALIDATION_ERROR | The body is not a JSON object, or a supplied field is malformed (as for AUTH-EXT-11; a field other than line2 is null; or the postal code does not match the resulting country's format). |
+| 401 | UNAUTHORIZED | No access token is presented (Authorization header missing or not a Bearer credential). |
+| 401 | TOKEN_INVALID | The access token is malformed, has an invalid signature, or is not an access token (token_type ≠ "access"). |
+| 401 | TOKEN_EXPIRED | The access token's exp claim has passed. |
+| 403 | FORBIDDEN | No address with the given identifier is owned by the authenticated user. Returned uniformly whether the identifier is malformed (not a UUID), the address does not exist, or it belongs to another user, so the response never discloses whether the address exists (§7.2). |
 
 ### AUTH-EXT-13 DELETE /auth/addresses/{addressId} — Delete Saved Address
 
@@ -738,21 +775,23 @@ Authorization: Bearer <accessToken>
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
-| 401 | UNAUTHORIZED | The access token is missing, malformed, or expired. |
-| 403 | FORBIDDEN | No address with the given identifier is owned by the authenticated user. Returned uniformly whether the address does not exist or belongs to another user, so the response never discloses whether the address exists (§7.2). |
+| 401 | UNAUTHORIZED | No access token is presented (Authorization header missing or not a Bearer credential). |
+| 401 | TOKEN_INVALID | The access token is malformed, has an invalid signature, or is not an access token (token_type ≠ "access"). |
+| 401 | TOKEN_EXPIRED | The access token's exp claim has passed. |
+| 403 | FORBIDDEN | No address with the given identifier is owned by the authenticated user. Returned uniformly whether the identifier is malformed (not a UUID), the address does not exist, or it belongs to another user, so the response never discloses whether the address exists (§7.2). |
 
 ## 4.2 Internal Interface: Auth Service ↔ PostgreSQL Database
 
-The Auth Service owns a dedicated "auth" schema within the shared, Dockerized PostgreSQL instance (SRS §3.4, §3.5; SDD §2.1, §2.3). Other services use Auth data only through the interfaces of §4.1 and §4.5; no other service currently reads or writes this schema directly (SDD §3.3). The connection is made over TCP using a standard PostgreSQL client library (e.g., node-postgres / pg), with the connection string supplied via the AUTH_DB_URL environment variable, never hard-coded (SRS §3.5).
+The Auth Service owns a dedicated "auth" schema within the shared, Dockerized PostgreSQL instance (SRS §3.4, §3.5; SDD §2.1, §2.3). Other services use Auth data only through the interfaces of §4.1 and §4.5; no other service currently reads or writes this schema directly (SDD §3.3). The connection is made over TCP using a standard PostgreSQL client library (e.g., node-postgres / pg), with the connection string supplied via the AUTH_DB_URL environment variable, never hard-coded (SRS §3.5). The "auth" schema and its tables are created and evolved only by the Auth Service's own versioned up/down migrations; the database initialization script (.devcontainer/initdb.sql) performs only extension and database-level setup (SDD §2.3).
 
 | **Table** | **Key Columns** | **Purpose / Notes** |
 |----|----|----|
 | users | id (PK, UUID), email (unique), password_hash, display_name, email_verified, contact_phone, created_at | Primary identity record. password_hash is a salted cryptographic hash (§7.1); plaintext passwords are never persisted. |
 | addresses | id (PK, UUID), user_id (FK → users.id), line1, line2, city, region, postal_code, country, is_default | Saved shipping addresses only (FR-1.16); written exclusively by the Auth Service. Retrieved internally by the Checkout/Order Service via §4.5. Order shipping-address snapshots are stored by the Checkout/Order Service in its own order_shipping_addresses table (Checkout/Order Service ICD §5.2), never in this table. |
-| email_verification_tokens | token (PK), user_id (FK), expires_at, used_at (nullable) | Backs AUTH-EXT-01 / AUTH-EXT-02. A non-null used_at causes subsequent verification attempts to return ONE_TIME_TOKEN_EXPIRED. |
-| password_reset_tokens | token (PK), user_id (FK), expires_at, used_at (nullable) | Backs AUTH-EXT-06 / AUTH-EXT-07, enforcing single-use, time-limited reset tokens (FR-1.17, FR-1.18). |
+| email_verification_tokens | token (PK; SHA-256 hash of the issued token, never the raw token), user_id (FK), expires_at, used_at (nullable) | Backs AUTH-EXT-01 / AUTH-EXT-02. A non-null used_at causes subsequent verification attempts to return ONE_TIME_TOKEN_EXPIRED. |
+| password_reset_tokens | token (PK; SHA-256 hash of the issued token, never the raw token), user_id (FK), expires_at, used_at (nullable) | Backs AUTH-EXT-06 / AUTH-EXT-07, enforcing single-use, time-limited reset tokens (FR-1.17, FR-1.18). |
 | refresh_tokens | jti (PK), user_id (FK), issued_at, expires_at, revoked_at (nullable) | Backs AUTH-EXT-04 / AUTH-EXT-05. Logout sets revoked_at; AUTH-EXT-04 rejects any token whose jti is revoked or expired. |
-| auth_failure_counters | account_key (PK: user_id or normalized email), source_ip, failure_count, locked_until (nullable) | Backs the lockout/throttling behavior of AUTH-EXT-03 (FR-1.14), keyed by both account and source IP per the dual-mitigation design (SDD §4.1). |
+| auth_failure_counters | account_key (PK), source_ip, failure_count, locked_until (nullable) | Backs the lockout/throttling behavior of AUTH-EXT-03 (FR-1.14), keyed by both account and source IP per the dual-mitigation design (SDD §4.1). Each failed login updates two rows: one with account_key = "account:\<normalized email\>" (the submitted email, trimmed and lower-cased, whether or not it is registered, so lockouts disclose nothing about which emails exist) and one with account_key = "ip:\<source ip\>". source_ip records the last source IP seen for the row. A login is refused with ACCOUNT_LOCKED while either row has locked_until in the future; a successful login deletes both rows. |
 
 Database transactions guarantee that a password reset (password update plus refresh-token revocation) and a login-failure recording (counter increment plus lockout evaluation) each occur atomically, consistent with SRS §3.4 and §3.6.1.
 
@@ -766,9 +805,11 @@ The Auth Service is the sole issuer of access and refresh tokens. Verification, 
 | Access Token Lifetime | 900 seconds (15 minutes), configurable via environment variable |
 | Refresh Token Lifetime | 604,800 seconds (7 days), configurable via environment variable |
 | Claims | See Table 5-1 and Table 5-2 |
-| Verification Steps (performed by every consumer) | 1\) Verify signature against JWT_PUBLIC_KEY. 2) Verify exp has not passed. 3) Verify token_type matches the expected value (access vs. refresh) for the endpoint. 4) For resource-scoped requests, compare the sub claim to the resource's owning user_id (IDOR control, §7.2). |
+| Verification Steps (performed by every consumer) | 1\) Verify the RS256 signature against JWT_PUBLIC_KEY (no other algorithm is accepted) and that iss is "freshcart-auth-service". 2) Verify exp is present and has not passed. 3) Verify token_type matches the expected value (access vs. refresh) for the endpoint; an access token must also carry sub (a UUID), email, and email_verified (Table 5-1). 4) For resource-scoped requests, compare the sub claim to the resource's owning user_id (IDOR control, §7.2). |
 
-Internal (service-to-service) routes, such as AUTH-INT-01 in §4.5, do not use a separate service token. The calling service sends the shared secret in the X-Internal-Key header, matching the INTERNAL_API_KEY environment variable supplied to every service, and forwards the customer's own access token in the Authorization header. The receiving service rejects a missing or wrong key with 401 UNAUTHORIZED, verifies the forwarded access token with the steps above, and applies its ownership check to the token's sub claim. The API Gateway never routes /internal/\* paths (SDD §4.5.2).
+A failed verification step is reported by the Auth Service as 401 TOKEN_INVALID (bad signature, malformed token, or wrong token_type) or 401 TOKEN_EXPIRED (exp passed), and a missing access token as 401 UNAUTHORIZED (Table 6-1). The Cart and Checkout/Order Services report every missing, invalid, or expired access token as 401 UNAUTHORIZED. This rule is defined once in SDD §5.4.
+
+Internal (service-to-service) routes do not use a separate service token. Every internal call sends the shared secret in the X-Internal-Key header, matching the INTERNAL_API_KEY environment variable supplied to every service; the receiving service rejects a missing or wrong key with 401 UNAUTHORIZED. The customer's own credential (Authorization bearer token and/or X-Cart-Session-Token) is forwarded only where the receiving service resolves or enforces ownership: AUTH-INT-01 (§4.5; X-Internal-Key plus the forwarded bearer token, path /internal/auth/addresses/{addressId}) and CART-INT-01 (Cart Service ICD). PCAT-INT-01 and CHK-INT-01 are key-only. For AUTH-INT-01 the Auth Service verifies the forwarded access token with the steps above and applies its ownership check to the token's sub claim. The API Gateway never routes /internal/\* paths (SDD §4.5.2).
 
 ## 4.4 Internal Interface: Auth Service ↔ Notification Component
 
@@ -835,8 +876,10 @@ Authorization: Bearer <accessToken>   (the customer's token, forwarded)
 
 | **HTTP Status** | **Error Code** | **Condition** |
 |----|----|----|
-| 401 | UNAUTHORIZED | The X-Internal-Key header is missing or wrong, or the forwarded access token is missing, malformed, or expired. |
-| 403 | FORBIDDEN | No address with the given identifier is owned by the user identified by the forwarded access token's sub claim. Returned uniformly whether the address does not exist or belongs to another user, so the response never discloses whether the address exists (§7.2). |
+| 401 | UNAUTHORIZED | The X-Internal-Key header is missing or wrong (checked first; message "A valid X-Internal-Key header is required."), or no access token is forwarded (Authorization header missing or not a Bearer credential). |
+| 401 | TOKEN_INVALID | The forwarded access token is malformed, has an invalid signature, or is not an access token (token_type ≠ "access"). |
+| 401 | TOKEN_EXPIRED | The forwarded access token's exp claim has passed. |
+| 403 | FORBIDDEN | No address with the given identifier is owned by the user identified by the forwarded access token's sub claim. Returned uniformly whether the identifier is malformed (not a UUID), the address does not exist, or it belongs to another user, so the response never discloses whether the address exists (§7.2). |
 
 # 5. Data Element Definitions
 
@@ -870,6 +913,8 @@ Applied at AUTH-EXT-01 (registration) and AUTH-EXT-07 (password-reset confirmati
 
 - Minimum length: 8 characters.
 
+- Maximum length: 72 bytes, measured as UTF-8 (the bcrypt input limit); a longer password is rejected with 400 VALIDATION_ERROR rather than silently truncated.
+
 - Must contain at least one uppercase letter, one lowercase letter, one numeral, and one symbol.
 
 - Must not contain the user's email address (local part) or display name as a substring, case-insensitive.
@@ -879,11 +924,11 @@ Applied at AUTH-EXT-01 (registration) and AUTH-EXT-07 (password-reset confirmati
 | **Field** | **Type** | **Constraints / Notes** |
 |----|----|----|
 | id | UUID | Primary key. |
-| email | string | Unique; RFC 5322 format; used as the login identifier. |
+| email | string | Unique; well-formed (local@domain.tld), at most 254 characters; stored trimmed and lower-cased, so uniqueness and login are case-insensitive; used as the login identifier. |
 | password_hash | string | Salted cryptographic hash only; plaintext is never stored or logged. |
-| display_name | string | 1–100 characters. |
+| display_name | string | 1–100 characters (after trimming). |
 | email_verified | boolean | False until AUTH-EXT-02 succeeds. |
-| contact_phone | string, nullable | Optional profile field. |
+| contact_phone | string, nullable | Optional profile field (API field contactPhone, null when unset). When set: at most 32 characters, matching `^\+?[0-9][0-9 ()\-.]{2,31}$` (AUTH-EXT-09); stored as sent (trimmed). |
 | created_at | datetime (ISO-8601, UTC) | Set at registration; immutable. |
 
 ## 5.5 Address Entity (Table 5-5)
@@ -892,12 +937,12 @@ Applied at AUTH-EXT-01 (registration) and AUTH-EXT-07 (password-reset confirmati
 |----|----|----|
 | id | UUID | Primary key. |
 | user_id | UUID (FK) | References users.id; NOT NULL. Every row is a saved address belonging to a registered user. Shipping-address snapshots for orders, including guest orders, are owned by the Checkout/Order Service (order_shipping_addresses, Checkout/Order Service ICD §5.2) and are never written to this table. |
-| line1 | string | Required. |
-| line2 | string, nullable | Optional. |
-| city | string | Required. |
-| region | string | Required (state/province). |
-| postal_code | string | Required; format validated per destination country. |
-| country | string | Required; ISO 3166-1 alpha-2 code. |
+| line1 | string | Required; 1–200 characters. |
+| line2 | string, nullable | Optional; at most 200 characters; null when absent (an empty string is stored as null). The API field line2 is always present and null when unset. |
+| city | string | Required; 1–100 characters. |
+| region | string | Required (state/province); 1–100 characters. |
+| postal_code | string | Required; at most 20 characters; format validated per destination country: US `^\d{5}(-\d{4})?$` (ZIP or ZIP+4); CA `A1A 1A1` (space optional, case-insensitive); GB outward + inward code (e.g. `SW1A 1AA`, space optional, case-insensitive); every other country `^[A-Za-z0-9 -]{3,10}$`. Stored as sent (trimmed). |
+| country | string | Required; an assigned ISO 3166-1 alpha-2 code. Accepted in either case (e.g. "us") and stored upper-case ("US"). |
 | is_default | boolean | Indicates the address pre-selected during checkout when a user has more than one saved address. |
 
 # 6. Common Error Response Format and Error Code Catalog
@@ -914,32 +959,48 @@ Per SDD §5.4 and NFR §3.6.1, every Auth Service interface returns errors using
 }
 ```
 
+details is always present and is {} unless stated otherwise. For a field-level VALIDATION_ERROR it has exactly one form, {"fields": {"\<fieldName\>": "\<problem\>"}}, naming every failed field (§4.1):
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "One or more fields are invalid.",
+    "details": { "fields": { "postalCode": "is not a valid postal code for country US" } }
+  }
+}
+```
+
 ## 6.1 Error Code Catalog (Table 6-1)
 
 | **HTTP Status** | **Error Code** | **Meaning** |
 |----|----|----|
 | 400 | VALIDATION_ERROR | One or more request fields failed format or business-rule validation. |
 | 400 | ONE_TIME_TOKEN_INVALID | A single-use email-verification or password-reset token is malformed or unknown. |
-| 401 | UNAUTHORIZED | No valid bearer access token was presented, or an internal request (AUTH-INT-01) lacked a valid X-Internal-Key header. |
+| 401 | UNAUTHORIZED | No bearer access token was presented, the access token's account no longer exists (AUTH-EXT-08/09, see below), or an internal request (AUTH-INT-01) lacked a valid X-Internal-Key header. |
 | 401 | INVALID_CREDENTIALS | Login failed; deliberately does not indicate which of email/password was wrong. |
-| 401 | TOKEN_INVALID | An access or refresh JWT failed signature or structural validation, has been revoked, or does not belong to the authenticated user. |
+| 401 | TOKEN_INVALID | An access or refresh JWT failed signature or structural validation, carries the wrong token_type, has been revoked, or does not belong to the authenticated user. |
 | 401 | TOKEN_EXPIRED | An access or refresh JWT has passed its expiration time. |
-| 403 | FORBIDDEN | The requested resource does not exist or is not owned by the authenticated subject (IDOR control). Returned uniformly in both cases; the Auth Service does not return 404 for owner-scoped resources (§7.2, SDD §5.4). |
+| 403 | FORBIDDEN | The requested resource identifier is malformed, does not exist, or is not owned by the authenticated subject (IDOR control). Returned uniformly in both cases; the Auth Service does not return 404 for owner-scoped resources (§7.2, SDD §5.4). |
 | 403 | EMAIL_NOT_VERIFIED | The account's email address has not been verified; the profile endpoints are unavailable until AUTH-EXT-02 succeeds (FR-1.6). |
 | 409 | EMAIL_ALREADY_EXISTS | Registration was attempted with an email already on file. |
 | 410 | ONE_TIME_TOKEN_EXPIRED | A single-use email-verification or password-reset token has expired or has already been used. |
 | 423 | ACCOUNT_LOCKED | The account or source IP is temporarily locked after repeated authentication failures. |
-| 429 | RATE_LIMITED | A client has exceeded the permitted request rate for a given endpoint (general API Gateway control, applicable to all Auth Service endpoints). |
+| 429 | RATE_LIMITED | The client's source IP has exceeded its request budget (API Gateway control: one fixed-window budget per source IP shared across all routed public endpoints of all services, not per endpoint; the response carries Retry-After). Applicable to every public Auth Service endpoint routed through the Gateway; never returned by internal endpoints. |
 | 500 | INTERNAL_ERROR | An unexpected server-side failure occurred; no implementation detail is disclosed. |
 | 503 | SERVICE_UNAVAILABLE | The database is temporarily unreachable; the request made no change and may be retried (STP TC-INT-006). |
 
-Each error code in Table 6-1 maps to exactly one HTTP status. JWT failures (access and refresh tokens) use TOKEN_INVALID / TOKEN_EXPIRED with 401; single-use email tokens (verification and password reset) use ONE_TIME_TOKEN_INVALID with 400 and ONE_TIME_TOKEN_EXPIRED with 410.
+Each error code in Table 6-1 maps to exactly one HTTP status. JWT failures (access and refresh tokens) use TOKEN_INVALID / TOKEN_EXPIRED with 401; single-use email tokens (verification and password reset) use ONE_TIME_TOKEN_INVALID with 400 and ONE_TIME_TOKEN_EXPIRED with 410. On bearer-authenticated endpoints a missing access token yields UNAUTHORIZED, a malformed, wrongly signed, or wrong-type access token TOKEN_INVALID, and an expired access token TOKEN_EXPIRED; non-Auth services instead return UNAUTHORIZED for every access-token failure (SDD §5.4).
+
+In addition to the conditions listed in each endpoint's error table, 500 INTERNAL_ERROR and 503 SERVICE_UNAVAILABLE (database unreachable; no change was made and the request may be retried) apply to every endpoint in §4.1 and §4.5, and 429 RATE_LIMITED applies to every public endpoint routed through the API Gateway (§4.1). The Gateway's rate limit is one budget per source IP across all routed public endpoints (RATE_LIMIT_MAX requests, default 100, per RATE_LIMIT_WINDOW_MS, default 60,000 ms); a 429 carries Retry-After (seconds), and every routed response carries RateLimit-Limit, RateLimit-Remaining, and RateLimit-Reset (SDD §4.5.1).
+
+**Access token for an account that no longer exists.** No interface deletes accounts, but if an account is removed from the database (its addresses and tokens are deleted with it), a still-unexpired access token issued to it is handled as follows: AUTH-EXT-08 and AUTH-EXT-09 return 401 UNAUTHORIZED ("A valid bearer access token is required."); AUTH-EXT-10 returns 200 with an empty addresses array; AUTH-EXT-12, AUTH-EXT-13, and AUTH-INT-01 return the uniform 403 FORBIDDEN (no address is owned by that subject); AUTH-EXT-05 returns 401 TOKEN_INVALID (the refresh token no longer exists), as does AUTH-EXT-04 for the account's refresh token. AUTH-EXT-11 returns 401 UNAUTHORIZED (no address is created).
 
 # 7. Security Considerations
 
 ## 7.1 Transport and Credential Security
 
-- The client-facing interfaces in §4.1 require HTTPS with TLS 1.2 or higher, terminated at the API Gateway; plaintext client connections are rejected there (SRS §3.6.3, STP TC-SEC-003). The internal interface in §4.5 uses plain HTTP on the internal container network (SDD §5.3).
+- The client-facing interfaces in §4.1 require HTTPS with TLS 1.2 or higher, terminated at the API Gateway; with TLS configured, connections offering an older protocol are rejected there (SRS §3.6.3, STP TC-SEC-003). The Gateway enables TLS when TLS_CERT_PATH and TLS_KEY_PATH are set (npm run certs:generate creates a self-signed development certificate); without them it serves plain HTTP, which is for development only. The internal interface in §4.5 uses plain HTTP on the internal container network (SDD §5.3).
 
 - Passwords are never transmitted in a response body, logged, or stored other than as a salted cryptographic hash (SRS §3.6.3, STP TC-SEC-002).
 
@@ -957,7 +1018,9 @@ All request bodies are validated server-side against the schemas in §4.1 before
 
 ## 7.4 Brute-Force and Enumeration Mitigations
 
-- AUTH-EXT-03 (login) locks further attempts after three consecutive failures, tracked per account and per source IP (FR-1.14, STP TC-ACC-022, TC-ACC-023).
+- AUTH-EXT-03 (login) locks further attempts after three consecutive failures, tracked per account and per source IP (FR-1.14, STP TC-ACC-022, TC-ACC-023). The threshold and cool-down are configurable (MAX_LOGIN_FAILURES, default 3; LOCKOUT_SECONDS, default 900).
+
+- Source IP for the per-IP lockout: the Auth Service takes the client IP from X-Forwarded-For only when the TRUST_PROXY environment variable is set; it is passed to Express's "trust proxy" setting ("true" trusts every hop, any other non-empty value such as "uniquelocal", an address/subnet list, or a hop count is used as given). The default (unset, empty, or "false") ignores X-Forwarded-For and uses the TCP peer address, so a client cannot spoof its source IP. Behind the API Gateway, which appends the client's IP to X-Forwarded-For, the Docker Compose and Kubernetes configurations set TRUST_PROXY=uniquelocal so that the Gateway's forwarded client IP is used rather than the Gateway's own address. Caveat: "uniquelocal" trusts every private-network (RFC 1918 / unique-local) hop, so any client on that private network that can reach the Auth Service directly can spoof X-Forwarded-For; production deployments should set TRUST_PROXY to the Gateway's address or hop count instead.
 
 - AUTH-EXT-03 never discloses whether the email or password was the incorrect field (FR-1.13, STP TC-ACC-021).
 

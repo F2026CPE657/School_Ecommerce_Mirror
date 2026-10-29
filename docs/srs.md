@@ -14,6 +14,12 @@ Document Status: Draft
 
 Date: October 11, 2026
 
+## Document Control
+
+| **Version** | **Date** | **Author** | **Description of Change** |
+|----|----|----|----|
+| 1.2 (amended) | 2026-10-26 | Development Team | Conformance amendments: FR-2.5 product images are zero or more; FR-3.6 guest cart persists until GUEST_CART_TTL_SECONDS (default 86,400 s) of inactivity; §3.4 Carts stores session_token_hash (SHA-256 of the guest session token) and expires_at instead of session_token; §3.4 Cart_Items adds product_name_snapshot. §3.4 Order_Items adds product_name and Payments adds card_brand, card_last4 (aligned with SDD §3.2 and the Checkout ICD). |
+
 ## Table of Contents
 
 - [1. Introduction](#1-introduction)
@@ -261,7 +267,7 @@ All communication between the client and the FreshCart API shall occur using HTT
 
 **FR-2.4** The system shall allow users to apply multiple simultaneous filter criteria to search or browse results, including product category, price range, and brand.
 
-**FR-2.5** The system shall provide a product detail view containing, at minimum, product name, description, price, brand, one or more images, and current availability status.
+**FR-2.5** The system shall provide a product detail view containing, at minimum, product name, description, price, brand, the product's images (zero or more), and current availability status.
 
 **FR-2.6** The system shall paginate search and browse results.
 
@@ -287,7 +293,7 @@ All communication between the client and the FreshCart API shall occur using HTT
 
 **FR-3.5** The system shall persist the cart contents of an authenticated user across sessions and devices, associating them with the user's account.
 
-**FR-3.6** The system shall maintain a temporary cart for guest users, identified by a session token, for the duration of their browsing session.
+**FR-3.6** The system shall maintain a temporary cart for guest users, identified by a session token, which shall persist until it has been inactive for a configurable period (GUEST_CART_TTL_SECONDS, default 86,400 seconds).
 
 **FR-3.7** The system shall allow a guest user to complete a purchase without creating a registered account (guest checkout).
 
@@ -356,12 +362,12 @@ The system shall use a single PostgreSQL relational database server, running wit
 | Categories | id, name, parent_category_id (FK, nullable) | Self-referencing hierarchy for category navigation. |
 | Products | id, sku, name, description, price, brand, category_id (FK), inventory_count | Indexed for text and fuzzy search. |
 | Product_Images | id, product_id (FK), url, sort_order | One product may have many images. |
-| Carts | id, user_id (nullable, logical reference), session_token (nullable), status, created_at | user_id is null for guest carts identified by session_token. |
-| Cart_Items | id, cart_id (FK), product_id (logical reference), quantity, unit_price_snapshot | Composite uniqueness on (cart_id, product_id). |
+| Carts | id, user_id (nullable, logical reference), session_token_hash (nullable), status, expires_at (nullable), created_at | user_id is null for guest carts, which are identified by a session token; only its SHA-256 hash (session_token_hash) is stored, and expires_at records when an inactive guest cart lapses (FR-3.6). |
+| Cart_Items | id, cart_id (FK), product_id (logical reference), quantity, unit_price_snapshot, product_name_snapshot | Composite uniqueness on (cart_id, product_id). Price and product name are captured when the item is added. |
 | Orders | id, user_id (nullable, logical reference), shipping_address_id (FK → Order_Shipping_Addresses), contact_email, status, subtotal, tax, shipping_fee, total, created_at | user_id is null for guest-checkout orders. contact_email receives order notifications for both registered and guest orders. |
 | Order_Shipping_Addresses | id, line1, line2, city, region, postal_code, country, source_address_id (nullable, logical reference) | Immutable copy of the shipping address used by one order, registered or guest. source_address_id records the saved address it was copied from, if any. Later edits to a saved address do not change it. |
-| Order_Items | id, order_id (FK), product_id (logical reference), quantity, unit_price | Immutable snapshot of price at time of order. |
-| Payments | id, order_id (FK), gateway_reference, method, status, amount | References the external payment gateway transaction. |
+| Order_Items | id, order_id (FK), product_id (logical reference), product_name, quantity, unit_price | Immutable snapshot of price at time of order. |
+| Payments | id, order_id (FK), gateway_reference, method, status, amount, card_brand, card_last4 | References the external payment gateway transaction. |
 
 Within a service's own schema, the database shall enforce referential integrity between related entities via foreign-key constraints. References that cross a service boundary (for example, a cart item's or order item's product, or an order's user) shall be stored as identifiers without database foreign keys and checked by the service that writes them. Services shall normally exchange data through internal routes that are not exposed through the API Gateway, but a service may read or write another service's tables directly where that is simpler, for example when the work must happen in a single database transaction. In particular, inventory decrement, order creation, payment recording, and cart clearing shall commit in a single all-or-nothing database transaction. Payment authorization shall occur before that transaction opens, so that the transaction is short and no external call is made while database locks are held; if the transaction fails, the authorization shall be voided.
 
