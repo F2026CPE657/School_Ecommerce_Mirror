@@ -45,6 +45,8 @@ images+=("ecommerce/database:$IMAGE_TAG")
 echo "==> Loading images into the cluster..."
 kind load docker-image --name "$CLUSTER_NAME" "${images[@]}"
 
+ensure_secrets
+
 echo "==> Applying manifests..."
 k apply -k "$K8S_DIR/base"
 

@@ -27,10 +27,11 @@ The tables are `carts` and `cart_items` in `.devcontainer/initdb.sql`.
 | Variable | Default | |
 |---|---|---|
 | `PRODUCT_SEARCH_URL` | `http://localhost:3002` | Where PCAT-INT-01 lives |
-| `JWT_SECRET` | unset | HS256 secret for client access tokens from the Auth Service. Unset: every `Authorization` header on `/cart/*` gets `401` (guests still work). |
+| `JWT_PUBLIC_KEY` | unset | The Auth Service's RSA public key (PEM; `\n` escapes are fine). When set, access tokens must be the Auth Service's RS256 tokens (issuer `freshcart-auth-service`, `token_type: "access"`), and `JWT_SECRET` is ignored. |
+| `JWT_SECRET` | unset | HS256 secret for access tokens, for development without the Auth Service's keys. With neither this nor `JWT_PUBLIC_KEY`, every `Authorization` header on `/cart/*` gets `401` (guests still work). |
 | `SERVICE_JWT_SECRET` | unset | HS256 secret for service tokens, both Checkout's to `/internal/*` and the ones Cart sends Product Search. Must match Product Search's. Unset: every `/internal/*` request gets `401`, and adding or adjusting items gets `502` (Product Search rejects the lookup). |
 
-The integration deployment sets all three (`.devcontainer/docker-compose.yml`).
+The integration deployment (`.devcontainer/docker-compose.yml`) and the Kubernetes deployment (`k8s/`) set these.
 
 ## Trying it out
 Cart needs Product Search running too: it checks products and stock through Product Search when you add or change an item.
@@ -100,7 +101,7 @@ curl -s "${GUEST[@]}" localhost:3003/cart | jq
 ```
 
 #### As a registered user
-The Auth Service isn't built yet, so sign an access token yourself with `JWT_SECRET`. The token's `sub` is the user's ID. A user's cart persists: the same token always gets the same cart.
+With `JWT_SECRET` set and no `JWT_PUBLIC_KEY` (as in step 2 above), you can sign an access token yourself instead of logging in through the Auth Service. The token's `sub` is the user's ID. A user's cart persists: the same token always gets the same cart.
 ```bash
 USER42_TOKEN=$(node -e 'console.log(require("jsonwebtoken").sign({sub:"42"},"dev-secret"))')
 USER42=(-H "Authorization: Bearer $USER42_TOKEN" -H 'Content-Type: application/json')

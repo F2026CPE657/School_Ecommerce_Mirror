@@ -113,7 +113,11 @@ services:
     environment:
       <<: *integration-env
       PRODUCT_SEARCH_URL: http://product-search:3000
-      # Dev-only; the Auth Service must sign access tokens with it.
+      # Verifies the Auth Service's access tokens. Without it (no keys in
+      # .devcontainer/.env), cart falls back to HS256 tokens signed with
+      # JWT_SECRET.
+      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:-}
+      # Dev-only.
       JWT_SECRET: dev-jwt-secret
   checkout:
     <<: *integration-service
@@ -125,7 +129,8 @@ services:
       <<: *integration-env
       # AUTH-INT-01 (saved addresses).
       AUTH_URL: http://auth:3000
-      # Dev-only; the same secret as cart, so one access token works for both.
+      # The same as cart, so one access token works for both.
+      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:-}
       JWT_SECRET: dev-jwt-secret
 
 volumes:

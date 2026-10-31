@@ -35,8 +35,8 @@ else
   new_cluster=1
 fi
 
-# The secret lives in the namespace, so the namespace has to exist first.
-kubectl --context "$KUBE_CONTEXT" apply -f "$K8S_DIR/base/namespace.yaml" >/dev/null
+# Also creates the namespace, which the pull secret below lives in.
+ensure_secrets
 
 # Created once per cluster and kept out of git. down.sh deletes the cluster,
 # and the secret with it, so the next run asks again.

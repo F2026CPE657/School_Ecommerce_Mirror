@@ -1,3 +1,5 @@
+import { generateKeyPairSync } from 'node:crypto';
+
 import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
@@ -5,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError } from '@ecommerce/shared';
 
 import { createApp } from '../src/app.ts';
+import { AUTH_ISSUER } from '../src/auth.ts';
 import { hashSessionToken, subtotal } from '../src/carts.ts';
 import {
   CART_ID,
@@ -122,6 +125,47 @@ describe('GET /cart (CART-EXT-01)', () => {
       .set('Authorization', userAuth());
 
     expect(res.status).toBe(401);
+  });
+
+  describe('with the Auth Service public key (JWT_PUBLIC_KEY)', () => {
+    const keys = () =>
+      generateKeyPairSync('rsa', {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: 'spki', format: 'pem' },
+        privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      });
+    const { privateKey, publicKey } = keys();
+    // Signed the way the Auth Service signs access tokens.
+    const authToken = (claims: object, key = privateKey, options: jwt.SignOptions = {}) =>
+      `Bearer ${jwt.sign(claims, key, { algorithm: 'RS256', issuer: AUTH_ISSUER, expiresIn: 900, ...options })}`;
+    const rsaApp = (db = scriptedDb([{ id: CART_ID }], [])) =>
+      createApp(db, { catalog: catalogOf(), jwtPublicKey: publicKey, jwtSecret: JWT_SECRET });
+
+    it("accepts the Auth Service's access token and uses its sub", async () => {
+      const db = scriptedDb([{ id: CART_ID }], []);
+
+      const res = await request(rsaApp(db))
+        .get('/cart')
+        .set('Authorization', authToken({ sub: 'user-9', token_type: 'access' }));
+
+      expect(res.status).toBe(200);
+      expect(db.query.mock.calls[0]?.[1]).toEqual(['user-9']);
+    });
+
+    it.each([
+      ['a refresh token', authToken({ sub: 'user-1', token_type: 'refresh' })],
+      ['missing token_type', authToken({ sub: 'user-1' })],
+      ['from another issuer', authToken({ sub: 'user-1', token_type: 'access' }, privateKey, { issuer: 'someone-else' })],
+      ['signed with another key', authToken({ sub: 'user-1', token_type: 'access' }, keys().privateKey)],
+      ['expired', authToken({ sub: 'user-1', token_type: 'access' }, privateKey, { expiresIn: -10 })],
+      ['missing its subject', authToken({ token_type: 'access' })],
+      ['HS256, even when signed with JWT_SECRET', userAuth()],
+    ])('returns 401 for %s', async (_what, header) => {
+      const res = await request(rsaApp()).get('/cart').set('Authorization', header);
+
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe('UNAUTHORIZED');
+    });
   });
 
   it('returns 500 when the database is unreachable', async () => {
