@@ -35,8 +35,8 @@ else
   new_cluster=1
 fi
 
-# The secret lives in the namespace, so the namespace has to exist first.
-kubectl --context "$KUBE_CONTEXT" apply -f "$K8S_DIR/base/namespace.yaml" >/dev/null
+# Also creates the namespace, which the pull secret below lives in.
+ensure_secrets
 
 # Created once per cluster and kept out of git. down.sh deletes the cluster,
 # and the secret with it, so the next run asks again.
@@ -49,9 +49,6 @@ if ! k get secret "$PULL_SECRET" >/dev/null 2>&1; then
   k create secret docker-registry "$PULL_SECRET" \
     --docker-server=ghcr.io --docker-username="$user" --docker-password="$token" >/dev/null
 fi
-
-echo "==> Ensuring the JWT signing key pair..."
-ensure_jwt_keys
 
 echo "==> Applying manifests (GHCR images)..."
 k apply -k "$K8S_DIR/overlays/ghcr"

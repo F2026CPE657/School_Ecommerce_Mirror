@@ -118,6 +118,9 @@ services:
       <<: *integration-env
       # PCAT-INT-01 (product lookups).
       PRODUCT_SEARCH_URL: http://product-search:3000
+      # Dev-only. Used only if JWT_PUBLIC_KEY (integration-env) is empty:
+      # cart then falls back to HS256 tokens signed with this.
+      JWT_SECRET: dev-jwt-secret
   checkout:
     <<: *integration-service
     build:
@@ -128,6 +131,8 @@ services:
       <<: *integration-env
       # AUTH-INT-01 (saved addresses).
       AUTH_URL: http://auth:3000
+      # The same fallback as cart, so one access token works for both.
+      JWT_SECRET: dev-jwt-secret
 
 volumes:
   ecommerce-node-modules:

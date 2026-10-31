@@ -27,9 +27,12 @@ spec:
           envFrom:
             - configMapRef: { name: database-config }
             - secretRef: { name: database-credentials }
-            # Service endpoints and SERVICE_JWT_SECRET (integration.yaml).
-            - configMapRef: { name: service-endpoints }
-            - secretRef: { name: service-auth }
+          # From the app-secrets Secret (ensure_secrets in lib.sh); verifies
+          # the service-to-service tokens on /internal/*.
+          env:
+            - name: SERVICE_JWT_SECRET
+              valueFrom:
+                secretKeyRef: { name: app-secrets, key: SERVICE_JWT_SECRET }
           readinessProbe:
             httpGet: { path: /ready, port: http }
             periodSeconds: 5

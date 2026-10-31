@@ -41,7 +41,7 @@ k() {
 
 require_tools() {
   local tool missing=0
-  for tool in docker kind kubectl; do
+  for tool in docker kind kubectl openssl; do
     if ! command -v "$tool" >/dev/null 2>&1; then
       echo "error: '$tool' not found on PATH. See k8s/README.md (Prerequisites)." >&2
       missing=1
@@ -63,6 +63,53 @@ require_cluster() {
     echo "error: the '$CLUSTER_NAME' kind cluster doesn't exist. Start it with: bash k8s/up.sh" >&2
     exit 1
   fi
+}
+
+# Creates the namespace and the two Secrets every deployment needs, the first
+# time each script runs on a cluster. They're never committed: the values are
+# random and live only in the cluster, so down.sh deletes them with it.
+#   database-credentials  PGPASSWORD (Postgres sets it on its first boot)
+#   app-secrets           JWT_PRIVATE_KEY + JWT_PUBLIC_KEY (the Auth Service's
+#                         RS256 signing pair), SERVICE_JWT_SECRET
+# Any of these that is set in the environment is used instead of a random one
+# (both JWT keys or neither). An existing Secret is left alone, since
+# replacing PGPASSWORD wouldn't change the password Postgres already has.
+ensure_secrets() {
+  kubectl --context "$KUBE_CONTEXT" apply -f "$K8S_DIR/base/namespace.yaml" >/dev/null
+
+  if ! k get secret database-credentials >/dev/null 2>&1; then
+    echo "==> Creating the 'database-credentials' secret."
+    create_secret database-credentials \
+      PGPASSWORD "${PGPASSWORD:-$(openssl rand -hex 24)}"
+  fi
+
+  if ! k get secret app-secrets >/dev/null 2>&1; then
+    echo "==> Creating the 'app-secrets' secret."
+    local private_key="${JWT_PRIVATE_KEY:-}" public_key="${JWT_PUBLIC_KEY:-}"
+    if [ -z "$private_key" ] || [ -z "$public_key" ]; then
+      # The same kind of pair as npm run keys:generate: PKCS#8 + SPKI PEM.
+      private_key="$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null)"
+      public_key="$(printf '%s\n' "$private_key" | openssl pkey -pubout)"
+    fi
+    create_secret app-secrets \
+      JWT_PRIVATE_KEY "$private_key" \
+      JWT_PUBLIC_KEY "$public_key" \
+      SERVICE_JWT_SECRET "${SERVICE_JWT_SECRET:-$(openssl rand -hex 32)}"
+  fi
+}
+
+# create_secret <name> <key> <value> [<key> <value> ...]
+# Sends the Secret to kubectl on stdin rather than as arguments or temp files,
+# so the values never show up in the process list or on disk. They're
+# base64-encoded because a PEM spans several lines.
+create_secret() {
+  local name="$1"; shift
+  { printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\ntype: Opaque\ndata:\n' "$name"
+    while [ "$#" -gt 0 ]; do
+      printf '  %s: %s\n' "$1" "$(printf '%s' "$2" | base64 | tr -d '\n')"
+      shift 2
+    done
+  } | k create -f - >/dev/null
 }
 
 # Empties the database and re-runs .devcontainer/initdb.sql (the copy in the
@@ -91,31 +138,4 @@ print_status() {
     return 1
   fi
   echo "$body"
-}
-
-# Create the jwt-keys Secret (the Auth Service's RS256 key pair) if the
-# cluster doesn't have one yet. Auth signs access tokens with the private key;
-# Cart and Checkout verify them with the public one. Generated per cluster and
-# never written to the repo; deleting the cluster (down.sh) discards it.
-ensure_jwt_keys() {
-  k apply -f "$K8S_DIR/base/namespace.yaml" >/dev/null
-  if k get secret jwt-keys >/dev/null 2>&1; then
-    echo "    jwt-keys already exists, left unchanged"
-    return
-  fi
-  if ! command -v openssl >/dev/null 2>&1; then
-    echo "warning: 'openssl' not found; skipping jwt-keys. Auth will use a throwaway key pair" >&2
-    echo "  and Cart and Checkout will reject every access token." >&2
-    return
-  fi
-  local dir
-  # A Windows path under Git Bash, since kubectl reads it (see abs_dir).
-  dir="$(abs_dir "$(mktemp -d)")"
-  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$dir/private.pem" 2>/dev/null
-  openssl pkey -in "$dir/private.pem" -pubout -out "$dir/public.pem"
-  k create secret generic jwt-keys \
-    --from-file=JWT_PRIVATE_KEY="$dir/private.pem" \
-    --from-file=JWT_PUBLIC_KEY="$dir/public.pem" >/dev/null
-  rm -rf "$dir"
-  echo "    created jwt-keys"
 }

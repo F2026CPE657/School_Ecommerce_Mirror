@@ -126,6 +126,47 @@ describe('GET /cart (CART-EXT-01)', () => {
     expect(res.status).toBe(401);
   });
 
+  describe('with the Auth Service public key (JWT_PUBLIC_KEY)', () => {
+    const keys = () =>
+      generateKeyPairSync('rsa', {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: 'spki', format: 'pem' },
+        privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      });
+    const { privateKey, publicKey } = keys();
+    // Signed the way the Auth Service signs access tokens.
+    const authToken = (claims: object, key = privateKey, options: jwt.SignOptions = {}) =>
+      `Bearer ${jwt.sign(claims, key, { algorithm: 'RS256', issuer: AUTH_ISSUER, expiresIn: 900, ...options })}`;
+    const rsaApp = (db = scriptedDb([{ id: CART_ID }], [])) =>
+      createApp(db, { catalog: catalogOf(), jwtPublicKey: publicKey, jwtSecret: JWT_SECRET });
+
+    it("accepts the Auth Service's access token and uses its sub", async () => {
+      const db = scriptedDb([{ id: CART_ID }], []);
+
+      const res = await request(rsaApp(db))
+        .get('/cart')
+        .set('Authorization', authToken({ sub: 'user-9', token_type: 'access' }));
+
+      expect(res.status).toBe(200);
+      expect(db.query.mock.calls[0]?.[1]).toEqual(['user-9']);
+    });
+
+    it.each([
+      ['a refresh token', authToken({ sub: 'user-1', token_type: 'refresh' })],
+      ['missing token_type', authToken({ sub: 'user-1' })],
+      ['from another issuer', authToken({ sub: 'user-1', token_type: 'access' }, privateKey, { issuer: 'someone-else' })],
+      ['signed with another key', authToken({ sub: 'user-1', token_type: 'access' }, keys().privateKey)],
+      ['expired', authToken({ sub: 'user-1', token_type: 'access' }, privateKey, { expiresIn: -10 })],
+      ['missing its subject', authToken({ token_type: 'access' })],
+      ['HS256, even when signed with JWT_SECRET', userAuth()],
+    ])('returns 401 for %s', async (_what, header) => {
+      const res = await request(rsaApp()).get('/cart').set('Authorization', header);
+
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe('UNAUTHORIZED');
+    });
+  });
+
   it('returns 500 when the database is unreachable', async () => {
     const res = await request(app(scriptedDb())).get('/cart').set('Authorization', userAuth());
 
@@ -352,46 +393,5 @@ describe('subtotal', () => {
     expect(subtotal([{ lineTotal: '0.10' }, { lineTotal: '0.20' }])).toBe('0.30');
     expect(subtotal([{ lineTotal: '1234.05' }, { lineTotal: '0.95' }])).toBe('1235.00');
     expect(subtotal([])).toBe('0.00');
-  });
-});
-
-// The Auth Service signs access tokens with RS256 (its private key); with
-// JWT_PUBLIC_KEY set, the Cart Service accepts exactly those, so the token a
-// customer gets from POST /auth/login works here and at Checkout alike.
-describe("the Auth Service's access tokens", () => {
-  const keys = generateKeyPairSync('rsa', {
-    modulusLength: 2048,
-    publicKeyEncoding: { type: 'spki', format: 'pem' },
-    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
-  });
-  const authToken = (tokenType = 'access') =>
-    jwt.sign({ token_type: tokenType }, keys.privateKey, {
-      algorithm: 'RS256',
-      issuer: AUTH_ISSUER,
-      subject: 'user-7',
-      expiresIn: 60,
-    });
-  const rsaApp = (db: ReturnType<typeof scriptedDb>) =>
-    createApp(db, { catalog: catalogOf(CHEDDAR), jwtPublicKey: keys.publicKey, jwtSecret: JWT_SECRET });
-
-  it("identify the customer by the token's subject", async () => {
-    const db = scriptedDb([{ id: CART_ID }], []);
-
-    const res = await request(rsaApp(db)).get('/cart').set('Authorization', `Bearer ${authToken()}`);
-
-    expect(res.status).toBe(200);
-    expect(db.query.mock.calls[0]?.[1]).toEqual(['user-7']);
-  });
-
-  it.each([
-    ['a refresh token', () => `Bearer ${authToken('refresh')}`],
-    ['an HS256 token, once the public key is configured', () => userAuth('user-7')],
-  ])('reject %s with 401', async (_what, header) => {
-    const db = scriptedDb();
-
-    const res = await request(rsaApp(db)).get('/cart').set('Authorization', header());
-
-    expect(res.status).toBe(401);
-    expect(db.query).not.toHaveBeenCalled();
   });
 });
