@@ -7,6 +7,8 @@ import type { Express } from 'express';
 import request from 'supertest';
 import { afterAll, beforeAll } from 'vitest';
 
+import { SERVICE_TOKEN_HEADER, signServiceToken } from '@ecommerce/shared';
+
 import { createApp } from '../src/app.ts';
 import type { AuthConfig, NotificationPayload, Notifier } from '../src/app.ts';
 
@@ -41,7 +43,13 @@ export const testConfig: AuthConfig = {
   bcryptRounds: 4,
   // supertest connects from loopback, so X-Forwarded-For sets req.ip.
   trustProxy: 'loopback',
+  serviceJwtSecret: 'test-service-secret',
 };
+
+/** An X-Service-Token value for the service `caller`, signed with `secret`. */
+export function serviceToken(caller = 'checkout', secret = testConfig.serviceJwtSecret as string): string {
+  return signServiceToken(secret, caller);
+}
 
 export const PASSWORD = 'Str0ng!Pw';
 
@@ -66,6 +74,11 @@ export interface CallOptions {
   token?: string;
   /** Sent as X-Forwarded-For; defaults to a fresh IP. */
   ip?: string;
+  /**
+   * Sent as X-Service-Token. Defaults to the Checkout Service's token on
+   * /internal paths, as the real caller sends; null sends none.
+   */
+  serviceToken?: string | null;
 }
 
 /** A registered (not yet verified) user, with the token from their verification email. */
@@ -137,9 +150,11 @@ export function useAuthHarness(): Harness {
       return createApp(harness.db, { config: testConfig, notifier });
     },
 
-    call(method, path, { body, token, ip } = {}) {
+    call(method, path, { body, token, ip, serviceToken: service } = {}) {
       let req = request(harness.app)[method](path).set('X-Forwarded-For', ip ?? uniqueIp());
       if (token) req = req.set('Authorization', `Bearer ${token}`);
+      service = service === undefined && path.startsWith('/internal') ? serviceToken() : service;
+      if (service) req = req.set(SERVICE_TOKEN_HEADER, service);
       return body === undefined ? req : req.send(body as object);
     },
 

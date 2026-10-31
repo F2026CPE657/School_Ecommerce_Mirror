@@ -64,8 +64,8 @@ Where it still differs (each is also marked `ICD v1.2 gap:` in the code):
 | 9 | §5.2: `checkout` schema via `CHECKOUT_DB_URL`; `order_shipping_addresses` table; columns `product_name`, `card_brand`, `card_last4`, `updated_at`; status history with `from_status`/`to_status`/`reason` | Public schema via `PG*`; address as `ship_*` columns on `orders`; v1.0 column names | Checkout + DB scripts |
 | 10 | §5.9 CHK-INT-01: internal status updates, cancellation with void and inventory restore, `404 ORDER_NOT_FOUND`, `409 INVALID_STATUS_TRANSITION` | Not implemented | Checkout only |
 | 11 | §5.3 CART-INT-01: `GET /internal/carts/current` on the Cart Service, with `X-Internal-Key` and the forwarded credential; Cart re-checks availability (FR-3.9) and merges a guest cart into a user's cart | Reads the cart tables directly | Cart Service route |
-| 12 | §5.4 AUTH-INT-01: `GET /internal/auth/addresses/{id}` with `X-Internal-Key`; uniform `403`; unreachable is `502 DEPENDENCY_UNAVAILABLE` | `GET /internal/addresses/{id}`, no key; passes `404` through; unreachable is `503` | Auth Service path + Checkout |
-| 13 | §9.5: `X-Internal-Key` on every internal call | Not sent | All services |
+| 12 | §5.4 AUTH-INT-01: `GET /internal/auth/addresses/{id}` with `X-Internal-Key`; uniform `403`; unreachable is `502 DEPENDENCY_UNAVAILABLE` | `GET /internal/addresses/{id}` with a service token; passes `404` through; unreachable is `503` | Auth Service path + Checkout |
+| 13 | §9.5: `X-Internal-Key` on every internal call | A short-lived service token (`X-Service-Token`, signed with `SERVICE_JWT_SECRET`) on every internal call, checked against the shared caller registry; see the root README's Integration Layer | Decision |
 | 14 | §5.4: RS256 with `JWT_PUBLIC_KEY` only | Also accepts HS256 `JWT_SECRET` when no public key is set (dev) | Decision |
 
 Open question in the ICD itself: §5.6.3 maps an invalid token at confirmation to `422 PAYMENT_TOKEN_INVALID`, but CHK-EXT-05's error table has no 422. The code answers `402 PAYMENT_DECLINED` (category `OTHER`).
@@ -99,6 +99,7 @@ The **stub address validator** treats a `line1` containing `Unreachable` as an o
 | `JWT_PUBLIC_KEY` | unset | PEM public key for the Auth Service's RS256 access tokens. When set, only RS256 tokens with `iss: freshcart-auth-service` and `token_type: access` are accepted. |
 | `JWT_SECRET` | unset | Used only when `JWT_PUBLIC_KEY` is unset: HS256 secret, matching the Cart Service's dev setup. With neither set, every bearer token gets `401` (guests still work). |
 | `AUTH_URL` | `http://localhost:3001` | Where AUTH-INT-01 lives |
+| `SERVICE_JWT_SECRET` | unset | Signs the service token Checkout sends with AUTH-INT-01; must match the Auth Service's. Unset: saved-address lookups get `503`. |
 | `CHECKOUT_SESSION_TTL_SECONDS` | `1800` | |
 | `PAYMENT_METHODS_ENABLED` | `CARD,DIGITAL_WALLET` | |
 | `TAX_RATE` | `0.08` | Fraction of the subtotal, rounded half-up to the cent |

@@ -1,3 +1,4 @@
+import jwt from 'jsonwebtoken';
 import { describe, expect, it, vi } from 'vitest';
 
 import { configFromEnv, DEFAULT_CONFIG } from '../src/config.ts';
@@ -122,16 +123,26 @@ describe('httpAddressBook (AUTH-INT-01)', () => {
     return vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify(body), { status }));
   }
 
+  const SECRET = 'test-service-secret';
+
   it("returns the address, forwarding the customer's token", async () => {
     const fetchFn = respond(200, { id: ID, ...ADDRESS, line2: null });
 
-    const address = await httpAddressBook('http://auth', fetchFn).getSavedAddress(ID, 'user-token');
+    const address = await httpAddressBook('http://auth', SECRET, fetchFn).getSavedAddress(ID, 'user-token');
 
     expect(address).toEqual({ ...ADDRESS, line2: null });
-    expect(fetchFn).toHaveBeenCalledWith(
-      `http://auth/internal/addresses/${ID}`,
-      expect.objectContaining({ headers: { Authorization: 'Bearer user-token' } }),
-    );
+    const [url, init] = fetchFn.mock.calls[0] ?? [];
+    expect(url).toBe(`http://auth/internal/addresses/${ID}`);
+    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer user-token');
+  });
+
+  it("identifies itself with a service token signed with Checkout's secret", async () => {
+    const fetchFn = respond(200, { id: ID, ...ADDRESS, line2: null });
+
+    await httpAddressBook('http://auth', SECRET, fetchFn).getSavedAddress(ID, 'user-token');
+
+    const token = new Headers(fetchFn.mock.calls[0]?.[1]?.headers).get('X-Service-Token') ?? '';
+    expect((jwt.verify(token, SECRET) as jwt.JwtPayload).sub).toBe('checkout');
   });
 
   it.each([
@@ -142,7 +153,7 @@ describe('httpAddressBook (AUTH-INT-01)', () => {
   ])('maps HTTP %i to %i %s', async (upstream, status, code) => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    await expect(httpAddressBook('http://auth', respond(upstream)).getSavedAddress(ID, 't')).rejects.toMatchObject({
+    await expect(httpAddressBook('http://auth', SECRET, respond(upstream)).getSavedAddress(ID, 't')).rejects.toMatchObject({
       status,
       code,
     });
@@ -152,6 +163,10 @@ describe('httpAddressBook (AUTH-INT-01)', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const fetchFn = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('fetch failed'));
 
-    await expect(httpAddressBook('http://auth', fetchFn).getSavedAddress(ID, 't')).rejects.toMatchObject({ status: 503 });
+    await expect(httpAddressBook('http://auth', SECRET, fetchFn).getSavedAddress(ID, 't')).rejects.toMatchObject({
+      status: 503,
+    });
+    // GETs that can't reach the service are retried before giving up.
+    expect(fetchFn).toHaveBeenCalledTimes(3);
   });
 });

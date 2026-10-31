@@ -1,4 +1,4 @@
-import { ApiError } from '@ecommerce/shared';
+import { ApiError, ServiceCallError, createServiceClient } from '@ecommerce/shared';
 
 import { forbidden, serviceUnavailable, unauthorized } from '../errors.ts';
 import type { Address } from '../validation.ts';
@@ -17,29 +17,48 @@ export interface AddressBook {
 /** How long to wait for the Auth Service. */
 export const ADDRESS_BOOK_TIMEOUT_MS = 2_000;
 
+/** This service's `sub` in the service tokens it sends. */
+export const SERVICE_NAME = 'checkout';
+
 /**
  * AUTH-INT-01 over HTTP, forwarding the customer's own access token so the
- * Auth Service checks that they own the address (§9.3, §9.5).
+ * Auth Service checks that they own the address (§9.3, §9.5). Goes through
+ * the shared service client, so the call also carries Checkout's service
+ * token (X-Service-Token, signed with `serviceJwtSecret`), is retried if the
+ * Auth Service can't be reached, and fails fast while its circuit breaker is
+ * open.
  * ICD v1.2 gaps, matching what the Auth Service implements today:
- *  - Path: v1.2 is GET /internal/auth/addresses/{addressId} with an
- *    X-Internal-Key header; this calls GET /internal/addresses/{addressId}
- *    without one.
+ *  - Path and credential: v1.2 is GET /internal/auth/addresses/{addressId}
+ *    with an X-Internal-Key header; this calls GET
+ *    /internal/addresses/{addressId} with a service token instead.
  *  - Errors: v1.2 surfaces a uniform 403 FORBIDDEN whether the address is
  *    missing or someone else's, and maps an unreachable Auth Service to 502
  *    DEPENDENCY_UNAVAILABLE. This passes 404 RESOURCE_NOT_FOUND through and
  *    answers 503.
  */
-export function httpAddressBook(authUrl: string, fetchFn: typeof fetch = fetch): AddressBook {
+export function httpAddressBook(
+  authUrl: string,
+  serviceJwtSecret: string | undefined,
+  fetchFn: typeof fetch = fetch,
+): AddressBook {
+  const client = createServiceClient({
+    service: 'auth',
+    baseUrl: authUrl,
+    caller: { name: SERVICE_NAME, secret: serviceJwtSecret },
+    timeoutMs: ADDRESS_BOOK_TIMEOUT_MS,
+    fetch: fetchFn,
+  });
+
   return {
     async getSavedAddress(addressId, accessToken) {
       let res: Response;
       try {
-        res = await fetchFn(`${authUrl}/internal/addresses/${encodeURIComponent(addressId)}`, {
+        res = await client.request(`/internal/addresses/${encodeURIComponent(addressId)}`, {
           headers: { Authorization: `Bearer ${accessToken}` },
-          signal: AbortSignal.timeout(ADDRESS_BOOK_TIMEOUT_MS),
         });
       } catch (err) {
-        console.error('auth service unreachable:', (err as Error).message);
+        if (!(err instanceof ServiceCallError)) throw err;
+        console.error('auth service:', err.message);
         throw serviceUnavailable();
       }
 

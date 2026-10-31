@@ -9,6 +9,12 @@ source ./lib.sh
 
 require_docker
 
+echo "==> Ensuring the JWT signing key pair exists..."
+# The Auth Service signs access tokens with the private key, and Cart and
+# Checkout verify them with the public one (docker-compose.yml reads both from
+# .devcontainer/.env). Leaves existing keys alone.
+node /workspace/.devcontainer/scripts/generate-jwt-keys.mjs
+
 echo "==> Ensuring postgres container is up..."
 compose up -d postgres
 

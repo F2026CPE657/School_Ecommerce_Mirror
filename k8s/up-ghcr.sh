@@ -50,6 +50,9 @@ if ! k get secret "$PULL_SECRET" >/dev/null 2>&1; then
     --docker-server=ghcr.io --docker-username="$user" --docker-password="$token" >/dev/null
 fi
 
+echo "==> Ensuring the JWT signing key pair..."
+ensure_jwt_keys
+
 echo "==> Applying manifests (GHCR images)..."
 k apply -k "$K8S_DIR/overlays/ghcr"
 

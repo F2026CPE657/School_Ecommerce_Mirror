@@ -12,6 +12,11 @@ x-integration-env: &integration-env
   # Dev-only. Signs and verifies service-to-service tokens (/internal/*), so
   # every service needs the same value.
   SERVICE_JWT_SECRET: dev-service-jwt-secret
+  # The Auth Service's public key, from .devcontainer/.env (scripts/
+  # integrate-up.sh generates the pair if it's missing). Every service that
+  # accepts customers' access tokens verifies them with it, so the token
+  # from POST /auth/login works at Cart and Checkout alike.
+  JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:-}
 
 x-integration-service: &integration-service
   profiles: ["integration"]
@@ -92,12 +97,11 @@ services:
         SERVICE: auth
     # The JWT signing key pair, from .devcontainer/.env (npm run keys:generate).
     # If they're missing, auth falls back to a throwaway pair and logs a warning.
-    # Services that only verify tokens (cart, checkout) should get
-    # JWT_PUBLIC_KEY alone -- never the private key.
+    # Services that only verify tokens (cart, checkout) get JWT_PUBLIC_KEY
+    # alone, from integration-env -- never the private key.
     environment:
       <<: *integration-env
       JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:-}
-      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:-}
   product-search:
     <<: *integration-service
     build:
@@ -112,9 +116,8 @@ services:
         SERVICE: cart
     environment:
       <<: *integration-env
+      # PCAT-INT-01 (product lookups).
       PRODUCT_SEARCH_URL: http://product-search:3000
-      # Dev-only; the Auth Service must sign access tokens with it.
-      JWT_SECRET: dev-jwt-secret
   checkout:
     <<: *integration-service
     build:
@@ -125,8 +128,6 @@ services:
       <<: *integration-env
       # AUTH-INT-01 (saved addresses).
       AUTH_URL: http://auth:3000
-      # Dev-only; the same secret as cart, so one access token works for both.
-      JWT_SECRET: dev-jwt-secret
 
 volumes:
   ecommerce-node-modules:

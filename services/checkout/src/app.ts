@@ -18,8 +18,8 @@ export type CheckoutOptions = CheckoutDependencies;
  *
  * ICD v1.2 §5.1: TLS 1.2+ is terminated by the API Gateway, and 429
  * RATE_LIMITED is a Gateway control (Table 7-1), so neither is implemented
- * here. The Gateway does not route /checkout/* or /orders/* yet (§5.1); in
- * development the service is reached on its own port.
+ * here. Clients reach /checkout/* and /orders/* through the Gateway (§5.1);
+ * in development the service can also be called on its own port.
  * ICD v1.2 gap: CHK-INT-01 (POST /internal/orders/{orderId}/status, §5.9),
  * the internal order-status and cancellation route, is not implemented.
  */

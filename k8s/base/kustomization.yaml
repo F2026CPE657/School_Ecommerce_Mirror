@@ -11,6 +11,7 @@ namespace: ecommerce
 resources:
   - namespace.yaml
   - database.yaml
+  - integration.yaml
   - gateway.yaml
   - auth.yaml
   - product-search.yaml

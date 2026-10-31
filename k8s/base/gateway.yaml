@@ -35,20 +35,13 @@ spec:
           ports:
             - name: http
               containerPort: 3000
-          # PG* settings (database.yaml), plus where the other services are:
-          # each one's Service name, which cluster DNS resolves.
+          # PG* settings (database.yaml), plus where the other services are
+          # (integration.yaml): each one's Service name, which cluster DNS
+          # resolves.
           envFrom:
             - configMapRef: { name: database-config }
             - secretRef: { name: database-credentials }
-          env:
-            - name: AUTH_URL
-              value: http://auth:3000
-            - name: PRODUCT_SEARCH_URL
-              value: http://product-search:3000
-            - name: CART_URL
-              value: http://cart:3000
-            - name: CHECKOUT_URL
-              value: http://checkout:3000
+            - configMapRef: { name: service-endpoints }
           # Kubernetes ignores the Dockerfile's HEALTHCHECK; these replace it.
           # Readiness (/ready: can reach the database): while failing, the pod
           # gets no traffic from its Service. Liveness (/health: the process

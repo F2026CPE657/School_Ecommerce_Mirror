@@ -27,8 +27,9 @@ The tables are `carts` and `cart_items` in `.devcontainer/initdb.sql`.
 | Variable | Default | |
 |---|---|---|
 | `PRODUCT_SEARCH_URL` | `http://localhost:3002` | Where PCAT-INT-01 lives |
-| `JWT_SECRET` | unset | HS256 secret for client access tokens from the Auth Service. Unset: every `Authorization` header on `/cart/*` gets `401` (guests still work). |
-| `SERVICE_JWT_SECRET` | unset | HS256 secret for service tokens, both Checkout's to `/internal/*` and the ones Cart sends Product Search. Must match Product Search's. Unset: every `/internal/*` request gets `401`, and adding or adjusting items gets `502` (Product Search rejects the lookup). |
+| `JWT_PUBLIC_KEY` | unset | PEM public key for the Auth Service's RS256 access tokens. When set, only those are accepted on `/cart/*` (the same check as Checkout's). |
+| `JWT_SECRET` | unset | Used only when `JWT_PUBLIC_KEY` is unset: HS256 secret for development access tokens. With neither set, every `Authorization` header on `/cart/*` gets `401` (guests still work). |
+| `SERVICE_JWT_SECRET` | unset | HS256 secret for service tokens, both Checkout's to `/internal/*` and the ones Cart sends Product Search (as `X-Service-Token`, through the shared service client, which also retries and has a circuit breaker). Must match Product Search's. Unset: every `/internal/*` request gets `401`, and adding or adjusting items gets `502` (Product Search rejects the lookup). |
 
 The integration deployment sets all three (`.devcontainer/docker-compose.yml`).
 

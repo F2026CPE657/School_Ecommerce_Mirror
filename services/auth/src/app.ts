@@ -6,7 +6,7 @@ import type { Express, NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import type { JwtPayload } from 'jsonwebtoken';
 
-import { createHealthRouter, notFoundHandler } from '@ecommerce/shared';
+import { INTERNAL_CALLERS, createHealthRouter, notFoundHandler, verifyServiceCaller } from '@ecommerce/shared';
 import type { Db } from '@ecommerce/shared';
 
 // Implements docs/FreshCart_AuthService_openapi.yaml (the wire contract) and
@@ -34,6 +34,12 @@ export interface AuthConfig {
   bcryptRounds: number;
   /** Express "trust proxy" setting, so req.ip is the client's IP behind the gateway. */
   trustProxy: string;
+  /**
+   * HS256 secret for service-to-service tokens (SERVICE_JWT_SECRET); /internal
+   * callers must present one naming an allowed service. Unset: every
+   * /internal request is rejected.
+   */
+  serviceJwtSecret?: string;
 }
 
 /**
@@ -64,6 +70,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): AuthConfig 
     bcryptRounds: positiveInt(env, 'BCRYPT_ROUNDS', 12),
     // The gateway and every service sit on the private container network.
     trustProxy: env.TRUST_PROXY ?? 'loopback, linklocal, uniquelocal',
+    serviceJwtSecret: env.SERVICE_JWT_SECRET || undefined,
   };
 }
 
@@ -911,6 +918,17 @@ export function createApp(db: Db, { config = configFromEnv(), notifier = console
   // --- /internal: service-to-service (§3.2), not routed by the API Gateway ---
 
   const internal = Router();
+
+  // Only the services in the shared registry may call these: the caller's
+  // own service token (X-Service-Token) is checked before anything else.
+  internal.use((req: Request, _res: Response, next: NextFunction) => {
+    try {
+      verifyServiceCaller(req, config.serviceJwtSecret, INTERNAL_CALLERS.auth);
+    } catch {
+      throw new AuthError(401, 'UNAUTHORIZED', 'A valid service token is required.');
+    }
+    next();
+  });
 
   // AUTH-INT-01. The caller (Checkout/Order) forwards the end user's bearer
   // JWT, so `sub` is the user on whose behalf it's asking.

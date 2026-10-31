@@ -49,8 +49,8 @@ describe('GET /health/services', () => {
     expect(res.body).toEqual({
       status: 'ok',
       services: [
-        { service: 'auth', live: true, ready: true, latencyMs: expect.any(Number) },
-        { service: 'cart', live: true, ready: true, latencyMs: expect.any(Number) },
+        { service: 'auth', live: true, ready: true, latencyMs: expect.any(Number), circuit: 'closed' },
+        { service: 'cart', live: true, ready: true, latencyMs: expect.any(Number), circuit: 'closed' },
       ],
     });
   });
@@ -63,8 +63,15 @@ describe('GET /health/services', () => {
     expect(res.body).toEqual({
       status: 'degraded',
       services: [
-        { service: 'auth', live: true, ready: true, latencyMs: expect.any(Number) },
-        { service: 'cart', live: true, ready: false, latencyMs: expect.any(Number), error: '/ready: HTTP 503' },
+        { service: 'auth', live: true, ready: true, latencyMs: expect.any(Number), circuit: 'closed' },
+        {
+          service: 'cart',
+          live: true,
+          ready: false,
+          latencyMs: expect.any(Number),
+          error: '/ready: HTTP 503',
+          circuit: 'closed',
+        },
       ],
     });
   });

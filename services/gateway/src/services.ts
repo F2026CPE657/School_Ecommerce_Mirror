@@ -1,3 +1,5 @@
+import { describeFetchError, serviceUrl } from '@ecommerce/shared';
+
 /** A downstream service the gateway talks to. */
 export interface Service {
   name: string;
@@ -8,16 +10,11 @@ export interface Service {
 /**
  * Where each service lives, from AUTH_URL, PRODUCT_SEARCH_URL, CART_URL, and
  * CHECKOUT_URL. The defaults are each service's dev-container port (see
- * services/<name>/src/server.ts); the integration deployment sets them to
- * http://<name>:3000 (see .devcontainer/docker-compose.yml).
+ * SERVICE_ENDPOINTS in @ecommerce/shared); the integration deployment sets
+ * them to http://<name>:3000 (see .devcontainer/docker-compose.yml).
  */
 export function servicesFromEnv(env: NodeJS.ProcessEnv = process.env): Service[] {
-  return [
-    { name: 'auth', url: env.AUTH_URL ?? 'http://localhost:3001' },
-    { name: 'product-search', url: env.PRODUCT_SEARCH_URL ?? 'http://localhost:3002' },
-    { name: 'cart', url: env.CART_URL ?? 'http://localhost:3003' },
-    { name: 'checkout', url: env.CHECKOUT_URL ?? 'http://localhost:3004' },
-  ];
+  return (['auth', 'product-search', 'cart', 'checkout'] as const).map((name) => ({ name, url: serviceUrl(name, env) }));
 }
 
 /** How long to wait for a service before reporting it as timed out. */
@@ -68,16 +65,4 @@ async function get(url: string, fetchFn: typeof fetch): Promise<GetResult> {
   } catch (err) {
     return { ok: false, error: describeFetchError(err) };
   }
-}
-
-/** Turns fetch's rejections into something short and readable. */
-function describeFetchError(err: unknown): string {
-  if (err instanceof Error) {
-    if (err.name === 'TimeoutError') return 'timed out';
-    // Node's fetch rejects with "fetch failed" and puts the real reason
-    // (ECONNREFUSED, ENOTFOUND, ...) on `cause`.
-    const code = (err.cause as { code?: unknown } | undefined)?.code;
-    return typeof code === 'string' ? code : err.message;
-  }
-  return String(err);
 }

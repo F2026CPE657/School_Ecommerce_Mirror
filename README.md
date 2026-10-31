@@ -52,8 +52,8 @@ These run from inside the dev container and require a one-time "Dev Containers: 
 This is an npm workspaces monorepo. Run `npm install` once at the root; it links every workspace into `node_modules/@ecommerce/`.
 
 - `services/gateway/` -- the API gateway (`@ecommerce/gateway`), the public entry point.
-- `services/auth/`, `services/product-search/`, `services/cart/`, `services/checkout/` -- one service per capability thread. Stubs for now (health endpoints only); each folder's README has its commands.
-- `packages/shared/` -- code every service uses (`@ecommerce/shared`): the postgres pool, the `Db` interface, the health endpoints, the 404/error handlers, and server startup. Test stubs live in `@ecommerce/shared/testing`.
+- `services/auth/`, `services/product-search/`, `services/cart/`, `services/checkout/` -- one service per capability thread, each reached through the gateway (see [Integration Layer](#integration-layer)); each folder's README has its commands.
+- `packages/shared/` -- code every service uses (`@ecommerce/shared`): the postgres pool, the `Db` interface, the health endpoints, the 404/error handlers, server startup, and the integration layer (below). Test stubs live in `@ecommerce/shared/testing`.
 
 | Service | Dev container port | Container port |
 |---|---|---|
@@ -69,6 +69,39 @@ The gateway also exposes `GET /health/services`: it checks every other service's
 
 Root scripts cover the whole repo: `npm test` runs every workspace's tests, `npm run typecheck` checks them all, and `npm run dev` / `start` / `build` / `serve` run the gateway. To target one workspace, add `-w`, e.g. `npm test -w @ecommerce/shared`. A service reads its `.env` from its own folder (e.g. `services/gateway/.env`).
 
+# Integration Layer
+How the services talk to clients and to each other. The code is in `packages/shared/src/` (`services.ts`, `service-client.ts`, `auth.ts`) and `services/gateway/src/proxy.ts`.
+
+**Everything goes through the gateway.** Clients only ever call the gateway, and it forwards each public route to the service that owns it:
+
+| Path | Service |
+|---|---|
+| `/auth/*` | auth |
+| `/products*` | product-search |
+| `/cart*` | cart |
+| `/checkout/*`, `/orders*` | checkout |
+
+Status, headers, and body come back unchanged, so each service's ICD error bodies reach the client as they are. `/internal/*` is never forwarded; it answers `404`. The gateway gives every request an `X-Request-Id` (or keeps the client's), passes it on, and returns it. It also drops any `X-Service-Token` or `X-Forwarded-*` the client sent, and sets `X-Forwarded-*` itself.
+
+**Service-to-service calls are resilient.** Every call one service makes to another goes through `createServiceClient` in `@ecommerce/shared`: the gateway to every service, Cart to Product Search (PCAT-INT-01), and Checkout to Auth (AUTH-INT-01). It gives each call:
+- a timeout per attempt (2 s between services, 15 s at the gateway, longer than Checkout's 10 s payment-gateway timeout);
+- up to 2 retries with exponential backoff for `GET`/`HEAD`/`OPTIONS` that couldn't reach the service. A timeout or a non-idempotent request (e.g. `POST /checkout/confirm`) is never retried;
+- a circuit breaker per service. After 5 consecutive failures, calls fail at once for 30 s, then one trial call goes through. Any HTTP answer, even a `500`, counts as the service being up.
+
+When the gateway gets no answer, the client gets `502 DEPENDENCY_UNAVAILABLE` (unreachable), `504 GATEWAY_TIMEOUT` (too slow), or `503 SERVICE_UNAVAILABLE` with `Retry-After` (circuit open). Each one has `details.service` naming the service. `GET /health/services` shows each service's `circuit` state (`closed`, `open`, or `half-open`).
+
+**Authentication is in one place.** `INTERNAL_CALLERS` in `packages/shared/src/services.ts` lists which service may call which: checkout calls auth and cart, and cart calls product-search. Every `/internal/*` route checks the caller's service token against that list. The client signs a fresh 60-second token for every call (HS256, `SERVICE_JWT_SECRET`, the same in every service) and sends it as `X-Service-Token`. That leaves `Authorization` free for the customer's own token when a call is made on their behalf, as Checkout's saved-address lookup is. Cart and Product Search also still accept the token as `Authorization: Bearer`, as their ICDs specify.
+
+Customer access tokens are checked by `verifyAccessToken` in `@ecommerce/shared`, used by both Cart and Checkout. With `JWT_PUBLIC_KEY` set, a service accepts only the Auth Service's RS256 tokens, so the token from `POST /auth/login` works at every service. Without it, HS256 tokens signed with `JWT_SECRET` are accepted for local development.
+
+| Variable | Used by | Purpose |
+|---|---|---|
+| `AUTH_URL`, `PRODUCT_SEARCH_URL`, `CART_URL`, `CHECKOUT_URL` | gateway, cart, checkout | Where each service is (defaults: dev-container ports) |
+| `SERVICE_JWT_SECRET` | auth, product-search, cart, checkout | Signs and verifies service tokens |
+| `JWT_PUBLIC_KEY` | cart, checkout (auth also needs `JWT_PRIVATE_KEY`) | Verifies the Auth Service's access tokens |
+
+Running services one by one in the dev container (`npm run dev:<name>`)? Give each one the same `SERVICE_JWT_SECRET` in its `.env`. To use real Auth tokens there, also copy `JWT_PUBLIC_KEY` from `services/auth/.env` (`npm run keys:generate`) into `services/cart/.env` and `services/checkout/.env`.
+
 # Docker Images
 One `Dockerfile` at the repo root builds every service; pick one with `SERVICE` (a folder name under `services/`):
 
@@ -79,7 +112,7 @@ Images run the TypeScript source directly on Node 24 (no build step), as the unp
 # Integration: the Local Dev Deployment
 Unit tests and single-service work happen in the dev container (`npm test`, `npm run dev -w @ecommerce/<name>`). To test services together, run every service in its own container, built from the same `Dockerfile` that CI and Kubernetes use:
 
-- `npm run integrate` -- starts the dev deployment: makes sure postgres is up, recreates the `integrationdb` database from `initdb.sql`, builds and starts all five service containers, waits until they're healthy, and prints each one's `/health` and `/ready`. Safe to re-run after code changes: it rebuilds what changed and resets `integrationdb`.
+- `npm run integrate` -- starts the dev deployment: creates the JWT signing key pair if `.devcontainer/.env` doesn't have one yet (`npm run keys:generate`), makes sure postgres is up, recreates the `integrationdb` database from `initdb.sql`, builds and starts all five service containers, waits until they're healthy, and prints each one's `/health` and `/ready`. Safe to re-run after code changes: it rebuilds what changed and resets `integrationdb`.
 - `npm run integrate:status` -- shows the containers and each service's `/health` and `/ready`.
 - `npm run integrate:logs` -- follows all services' logs; `npm run integrate:logs -- auth cart` for specific ones.
 - `npm run integrate:down` -- stops and removes the five containers. Postgres, the dev container, and `integrationdb` (for inspecting after a run) are left alone.
@@ -90,7 +123,16 @@ The containers use their own database, `integrationdb`, on the same postgres ser
 
 `curl http://gateway:3000/health/services` shows every service's state at once.
 
-**Integration tests:** with the dev deployment up, `npm run test:integration` runs the suite in `integration/` -- real HTTP calls against the deployed gateway (it's live and ready, `/health/services` reports all four services live and ready, and `/users` serves the seeded `integrationdb`). It's separate from `npm test`, which stays unit-only and needs no containers. Point it at a different gateway with `GATEWAY_URL`.
+**Integration tests:** with the dev deployment up, `npm run test:integration` runs the suite in `integration/`. Everything is real HTTP against the deployed containers. It's separate from `npm test`, which stays unit-only and needs no containers. Point it at a different gateway with `GATEWAY_URL`.
+- `deployment.test.ts` -- the gateway is live and ready, `/health/services` reports all four services live and ready, and `/users` serves the seeded `integrationdb`.
+- `e2e.test.ts` -- end-to-end customer journeys through the gateway, so every service-to-service hop is real:
+  - a customer registers, logs in, browses, adds to their cart (Cart calls Product Search), checks out with a saved address (Checkout calls Auth), and sees the order;
+  - a guest checks out;
+  - service errors, payment declines, and idempotent replays reach the client intact;
+  - `/internal/*` isn't exposed;
+  - each `/internal/*` route rejects callers without the right service token. These are called directly, so they're skipped when only the gateway can be reached.
+
+Each run registers new users, so it can be repeated. Each run also uses up a little stock; `npm run integrate` resets it.
 
 **Demoing a degraded service:** use `docker pause e-commerce_devcontainer-cart-1` (and `docker unpause ...` afterwards) -- `/health/services` then reports only cart as timed out, with a `503`. Avoid `docker stop` for this: a stopped container's name disappears from Docker's network DNS, and lookups for it take 5-8s to fail, which also stalls lookups for the *other* services made at the same moment, so healthy services can show as timed out too. That's a Docker Compose quirk only; in Kubernetes a Service name keeps resolving while its pods are down.
 

@@ -22,6 +22,10 @@
 
 @verifyToken = PASTE_VERIFICATION_TOKEN_FROM_LOG
 @resetToken = PASTE_RESET_TOKEN_FROM_LOG
+# For the internal lookup: run dev:auth with SERVICE_JWT_SECRET=dev-service-secret,
+# then paste the output of (valid for 60 s)
+#   node -e "console.log(require('jsonwebtoken').sign({sub:'checkout'},'dev-service-secret',{expiresIn:60}))"
+@serviceToken = PASTE_SERVICE_TOKEN
 
 @accessToken = {{login.response.body.$.accessToken}}
 @refreshToken = {{login.response.body.$.refreshToken}}
@@ -174,9 +178,10 @@ Content-Type: application/json
   "line2": "Suite 9"
 }
 
-### Internal lookup, as Checkout would call it -> 200 (no isDefault field)
+### Internal lookup, as Checkout would call it -> 200 (no isDefault field; 401 without a service token)
 GET {{baseUrl}}/internal/addresses/{{addressId}}
 Authorization: Bearer {{accessToken}}
+X-Service-Token: {{serviceToken}}
 
 ### Delete the address -> 204 (send twice: 404 RESOURCE_NOT_FOUND)
 DELETE {{baseUrl}}/auth/addresses/{{addressId}}

@@ -92,3 +92,30 @@ print_status() {
   fi
   echo "$body"
 }
+
+# Create the jwt-keys Secret (the Auth Service's RS256 key pair) if the
+# cluster doesn't have one yet. Auth signs access tokens with the private key;
+# Cart and Checkout verify them with the public one. Generated per cluster and
+# never written to the repo; deleting the cluster (down.sh) discards it.
+ensure_jwt_keys() {
+  k apply -f "$K8S_DIR/base/namespace.yaml" >/dev/null
+  if k get secret jwt-keys >/dev/null 2>&1; then
+    echo "    jwt-keys already exists, left unchanged"
+    return
+  fi
+  if ! command -v openssl >/dev/null 2>&1; then
+    echo "warning: 'openssl' not found; skipping jwt-keys. Auth will use a throwaway key pair" >&2
+    echo "  and Cart and Checkout will reject every access token." >&2
+    return
+  fi
+  local dir
+  # A Windows path under Git Bash, since kubectl reads it (see abs_dir).
+  dir="$(abs_dir "$(mktemp -d)")"
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$dir/private.pem" 2>/dev/null
+  openssl pkey -in "$dir/private.pem" -pubout -out "$dir/public.pem"
+  k create secret generic jwt-keys \
+    --from-file=JWT_PRIVATE_KEY="$dir/private.pem" \
+    --from-file=JWT_PUBLIC_KEY="$dir/public.pem" >/dev/null
+  rm -rf "$dir"
+  echo "    created jwt-keys"
+}

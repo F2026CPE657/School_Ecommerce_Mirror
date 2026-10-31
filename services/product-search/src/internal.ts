@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 
-import { ApiError, requireServiceToken } from '@ecommerce/shared';
+import { ApiError, INTERNAL_CALLERS as ALL_INTERNAL_CALLERS, requireServiceToken } from '@ecommerce/shared';
 import type { Db } from '@ecommerce/shared';
 
 /** A product as the Cart Service sees it (OpenAPI InternalProduct). */
@@ -15,8 +15,8 @@ export interface InternalProduct {
   availability: 'IN_STOCK' | 'OUT_OF_STOCK';
 }
 
-/** The `sub` of the only service allowed to call /internal/* (ICD §4.3). */
-export const INTERNAL_CALLERS: readonly string[] = ['cart'];
+/** The services allowed to call /internal/* (ICD §4.3), from the shared registry. */
+export const INTERNAL_CALLERS = ALL_INTERNAL_CALLERS['product-search'];
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

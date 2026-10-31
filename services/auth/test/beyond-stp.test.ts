@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { addressBody, PASSWORD, uniqueEmail, useAuthHarness } from './harness.ts';
+import { addressBody, PASSWORD, serviceToken, uniqueEmail, useAuthHarness } from './harness.ts';
 
 // Behavior required by docs/FreshCart_AuthService_openapi.yaml and
 // docs/auth-service-implementation-notes.md that NO test case in the STP
@@ -185,6 +185,44 @@ describe('[not in STP] addresses that do not exist', () => {
 
 // Not in STP. Source: existing service convention (every service answers
 // unknown routes with a JSON 404; see packages/shared/src/errors.ts).
+// Not in STP. Source: the shared service registry (INTERNAL_CALLERS in
+// @ecommerce/shared): only the Checkout/Order Service may call /internal/*,
+// identified by its own service token on top of the customer's access token.
+describe('[not in STP] /internal requires the calling service to identify itself', () => {
+  async function savedAddress() {
+    const user = await t.newUser();
+    const added = await t.call('post', '/auth/addresses', { token: user.accessToken, body: addressBody() });
+    return { user, path: `/internal/addresses/${added.body.id}` };
+  }
+
+  it.each([
+    ['no service token', null],
+    ['a service token for a service other than Checkout', serviceToken('cart')],
+    ['a wrongly signed service token', serviceToken('checkout', 'not-the-secret')],
+    ["the customer's own access token in place of a service token", 'customer'],
+  ])('rejects a call with %s with 401, disclosing nothing', async (_case, service) => {
+    const { user, path } = await savedAddress();
+
+    const res = await t.call('get', path, {
+      token: user.accessToken,
+      serviceToken: service === 'customer' ? user.accessToken : service,
+    });
+
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ error: { code: 'UNAUTHORIZED', message: expect.any(String), details: {} } });
+    expect(res.text).not.toContain('Main St');
+  });
+
+  it("answers Checkout's call made on the owner's behalf", async () => {
+    const { user, path } = await savedAddress();
+
+    const res = await t.call('get', path, { token: user.accessToken, serviceToken: serviceToken('checkout') });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ line1: '1 Main St' });
+  });
+});
+
 describe('[not in STP] unknown routes', () => {
   it('returns 404', async () => {
     const res = await t.call('get', '/auth/nope');

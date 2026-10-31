@@ -1,7 +1,7 @@
 {
   "name": "@ecommerce/shared",
   "version": "1.0.0",
-  "description": "Code shared by every service: database pool, health endpoints, error handlers, service tokens, server startup",
+  "description": "Code shared by every service: database pool, health endpoints, error handlers, the service-to-service integration layer (registry, authentication, resilient client), server startup",
   "private": true,
   "type": "module",
   "exports": {

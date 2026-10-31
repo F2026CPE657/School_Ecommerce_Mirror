@@ -27,6 +27,9 @@ spec:
           envFrom:
             - configMapRef: { name: database-config }
             - secretRef: { name: database-credentials }
+            # Service endpoints and SERVICE_JWT_SECRET (integration.yaml).
+            - configMapRef: { name: service-endpoints }
+            - secretRef: { name: service-auth }
           readinessProbe:
             httpGet: { path: /ready, port: http }
             periodSeconds: 5

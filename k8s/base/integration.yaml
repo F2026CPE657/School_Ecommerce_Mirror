@@ -1,0 +1,29 @@
+# What the services need to call each other (the integration layer in
+# packages/shared): where each one is, and the secret their service-to-service
+# tokens are signed with. Every Deployment loads both with envFrom.
+
+# --- ConfigMap: service endpoints ---------------------------------------------
+# Each Service's cluster DNS name. Read by the gateway (to route the public
+# API), Cart (PCAT-INT-01 to Product Search), and Checkout (AUTH-INT-01 to
+# Auth); see SERVICE_ENDPOINTS in packages/shared/src/services.ts.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: service-endpoints
+data:
+  AUTH_URL: http://auth:3000
+  PRODUCT_SEARCH_URL: http://product-search:3000
+  CART_URL: http://cart:3000
+  CHECKOUT_URL: http://checkout:3000
+---
+# --- Secret: service-to-service authentication ---------------------------------
+# Signs and verifies the tokens services send each other on /internal/*, so
+# every service needs the same value. Dev-only, like database-credentials; a
+# real deployment would supply its own.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: service-auth
+type: Opaque
+stringData:
+  SERVICE_JWT_SECRET: dev-service-jwt-secret

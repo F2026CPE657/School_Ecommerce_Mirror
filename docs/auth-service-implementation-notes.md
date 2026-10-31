@@ -123,6 +123,12 @@ originating client request). Returns the same address shape as the public
 Service populate an order's shipping address without duplicating address
 data or bypassing the Auth Service's ownership of the `addresses` table.
 
+As implemented: the calling service's own token goes in `X-Service-Token`
+(HS256, signed with `SERVICE_JWT_SECRET`, `sub: "checkout"`; only the
+callers listed for `auth` in `INTERNAL_CALLERS`, `packages/shared/src/services.ts`,
+are accepted), and the end user's access token in `Authorization: Bearer`.
+The service token is checked first.
+
 Error responses: `401 UNAUTHORIZED` (invalid/expired/wrong-issuer service
 JWT), `403 FORBIDDEN` (address not owned by the forwarded `sub` claim),
 `404 RESOURCE_NOT_FOUND`.

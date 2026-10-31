@@ -26,7 +26,9 @@ export type ApiErrorCode =
   | 'PAYMENT_GATEWAY_TIMEOUT'
   | 'SERVICE_UNAVAILABLE'
   | 'RATE_LIMITED'
-  | 'INTERNAL_ERROR';
+  | 'INTERNAL_ERROR'
+  // API Gateway: a service didn't answer in time.
+  | 'GATEWAY_TIMEOUT';
 
 /**
  * Throw from a route to answer with an ICD-style error body:
@@ -58,6 +60,8 @@ export function notFoundHandler(_req: Request, res: Response): void {
 export function errorHandler(err: unknown, _req: Request, res: Response, _next: NextFunction): void {
   if (isBodyParseError(err)) {
     err = new ApiError(400, 'VALIDATION_ERROR', 'Request body must be valid JSON');
+  } else if (isBodyTooLarge(err)) {
+    err = new ApiError(413, 'VALIDATION_ERROR', 'Request body is too large');
   }
   if (err instanceof ApiError) {
     const { code, message, details } = err;
@@ -71,4 +75,9 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
 /** express.json()'s rejection of a malformed body. */
 function isBodyParseError(err: unknown): boolean {
   return (err as { type?: unknown } | null)?.type === 'entity.parse.failed';
+}
+
+/** A body parser's rejection of a body over its size limit. */
+function isBodyTooLarge(err: unknown): boolean {
+  return (err as { type?: unknown } | null)?.type === 'entity.too.large';
 }

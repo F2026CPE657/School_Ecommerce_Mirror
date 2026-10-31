@@ -1,4 +1,4 @@
-import { ApiError, signServiceToken } from '@ecommerce/shared';
+import { ApiError, ServiceCallError, createServiceClient } from '@ecommerce/shared';
 
 /** What the Cart Service needs to know about a product (ICD PCAT-INT-01). */
 export interface CatalogProduct {
@@ -30,29 +30,34 @@ export const SERVICE_NAME = 'cart';
 
 /**
  * PCAT-INT-01 over HTTP (Product Search Service OpenAPI, internalGetProduct):
- * `GET {baseUrl}/internal/products/{productId}` with a service token signed
- * with `serviceJwtSecret`, answering 200 with the product or 404 if there's no
- * such product. Without a secret, Product Search answers 401, which surfaces
- * as DEPENDENCY_UNAVAILABLE.
+ * `GET {baseUrl}/internal/products/{productId}`, answering 200 with the
+ * product or 404 if there's no such product. Goes through the shared service
+ * client, so the call carries a service token signed with `serviceJwtSecret`,
+ * is retried if Product Search can't be reached, and fails fast while its
+ * circuit breaker is open. Without a secret, Product Search answers 401, which
+ * surfaces as DEPENDENCY_UNAVAILABLE.
  */
 export function httpProductCatalog(
   baseUrl: string,
   serviceJwtSecret: string | undefined,
   fetchFn: typeof fetch = fetch,
 ): ProductCatalog {
+  const client = createServiceClient({
+    service: 'product-search',
+    baseUrl,
+    caller: { name: SERVICE_NAME, secret: serviceJwtSecret },
+    timeoutMs: CATALOG_TIMEOUT_MS,
+    fetch: fetchFn,
+  });
+
   return {
     async getProduct(productId) {
-      const headers: Record<string, string> = {};
-      if (serviceJwtSecret) headers.Authorization = `Bearer ${signServiceToken(serviceJwtSecret, SERVICE_NAME)}`;
-
       let res: Response;
       try {
-        res = await fetchFn(`${baseUrl}/internal/products/${encodeURIComponent(productId)}`, {
-          headers,
-          signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS),
-        });
+        res = await client.request(`/internal/products/${encodeURIComponent(productId)}`);
       } catch (err) {
-        console.error('product catalog unreachable:', err);
+        if (!(err instanceof ServiceCallError)) throw err;
+        console.error('product catalog:', err.message);
         throw unavailable();
       }
 

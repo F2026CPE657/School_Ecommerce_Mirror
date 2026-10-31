@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 
-import jwt from 'jsonwebtoken';
 import type { Request } from 'express';
 
-import { bearerToken } from '@ecommerce/shared';
+import { bearerToken, verifyAccessToken as verifySharedAccessToken } from '@ecommerce/shared';
+import type { AccessTokenKeys } from '@ecommerce/shared';
 
 import { unauthorized } from './errors.ts';
 
@@ -11,7 +11,7 @@ import { unauthorized } from './errors.ts';
 export const SESSION_TOKEN_HEADER = 'X-Cart-Session-Token';
 
 /** The `iss` claim on every access token the Auth Service issues. */
-export const AUTH_ISSUER = 'freshcart-auth-service';
+export { AUTH_ISSUER } from '@ecommerce/shared';
 
 /**
  * How access tokens are verified (ICD v1.2 §5.4, per Auth Service ICD §4.3):
@@ -21,10 +21,7 @@ export const AUTH_ISSUER = 'freshcart-auth-service';
  * ICD v1.2 gap: when JWT_PUBLIC_KEY is unset, HS256 tokens signed with
  * `jwtSecret` are accepted to match the Cart Service's development setup.
  */
-export interface TokenConfig {
-  jwtPublicKey?: string;
-  jwtSecret?: string;
-}
+export type TokenConfig = AccessTokenKeys;
 
 /** Who a request is acting for (ICD v1.2 §4.1, Identification and Trust Model). */
 export type Identity =
@@ -67,31 +64,11 @@ export function identify(req: Request, tokens: TokenConfig, { allowGuest }: { al
  * §5.4 JWT verification: checks the signature, exp, and token_type = "access",
  * and returns sub (for ownership checks, §9.3) and email (copied into
  * orders.contact_email, §5.8). Any failure is 401 UNAUTHORIZED. A refresh
- * token is rejected even though it is signed with the same key.
+ * token is rejected even though it is signed with the same key. Shared with
+ * the Cart Service, so a token one accepts the other does too.
  */
 export function verifyAccessToken(token: string, tokens: TokenConfig): { userId: string; email: string | undefined } {
-  let payload: string | jwt.JwtPayload;
-  try {
-    if (tokens.jwtPublicKey) {
-      payload = jwt.verify(token, tokens.jwtPublicKey, { algorithms: ['RS256'], issuer: AUTH_ISSUER });
-    } else if (tokens.jwtSecret) {
-      payload = jwt.verify(token, tokens.jwtSecret, { algorithms: ['HS256'] });
-    } else {
-      throw unauthorized('Access token is invalid or expired.');
-    }
-  } catch {
-    throw unauthorized('Access token is invalid or expired.');
-  }
-
-  if (typeof payload !== 'object' || typeof payload.sub !== 'string' || payload.sub === '') {
-    throw unauthorized('Access token is invalid or expired.');
-  }
-  // The Auth Service always sets token_type; the HS256 development tokens may not.
-  const tokenType: unknown = payload.token_type;
-  if (tokenType !== 'access' && (tokens.jwtPublicKey || tokenType !== undefined)) {
-    throw unauthorized('Access token is invalid or expired.');
-  }
-  return { userId: payload.sub, email: typeof payload.email === 'string' ? payload.email : undefined };
+  return verifySharedAccessToken(token, tokens);
 }
 
 /** Same hash the Cart Service stores (Cart Service ICD §4), so both find the same cart. */

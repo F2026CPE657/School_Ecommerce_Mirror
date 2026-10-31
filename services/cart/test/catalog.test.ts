@@ -31,7 +31,7 @@ describe('httpProductCatalog (PCAT-INT-01)', () => {
     await httpProductCatalog('http://search:3000', SECRET, fetchFn).getProduct(PRODUCT_ID);
 
     const init = (fetchFn.mock.calls[0] as unknown[] | undefined)?.[1] as RequestInit;
-    const token = (init.headers as Record<string, string>).Authorization?.replace(/^Bearer /, '') ?? '';
+    const token = new Headers(init.headers).get('X-Service-Token') ?? '';
     expect((jwt.verify(token, SECRET) as jwt.JwtPayload).sub).toBe('cart');
   });
 
@@ -41,7 +41,7 @@ describe('httpProductCatalog (PCAT-INT-01)', () => {
     await httpProductCatalog('http://search:3000', undefined, fetchFn).getProduct(PRODUCT_ID);
 
     const init = (fetchFn.mock.calls[0] as unknown[] | undefined)?.[1] as RequestInit;
-    expect(init.headers).toEqual({});
+    expect(new Headers(init.headers).has('X-Service-Token')).toBe(false);
   });
 
   it('returns null for a product that does not exist', async () => {
