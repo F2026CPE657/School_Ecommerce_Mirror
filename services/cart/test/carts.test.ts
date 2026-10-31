@@ -1,3 +1,5 @@
+import { createHmac } from 'node:crypto';
+
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -23,6 +25,22 @@ import {
   userAuth,
 } from './helpers.ts';
 import type { TestDb } from './helpers.ts';
+
+/** An otherwise valid access token signed HS256 with a shared secret (rejected: RS256 only). */
+function hs256Token(): string {
+  const b64 = (v: object) => Buffer.from(JSON.stringify(v)).toString('base64url');
+  const now = Math.floor(Date.now() / 1000);
+  const body = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({
+    sub: '6f1c2b9e-3d4a-4f5b-8c7d-9e0f1a2b3c4d',
+    email: 'a@example.com',
+    email_verified: true,
+    token_type: 'access',
+    iss: 'freshcart-auth-service',
+    iat: now,
+    exp: now + 600,
+  })}`;
+  return `${body}.${createHmac('sha256', 'dev-jwt-secret').update(body).digest('base64url')}`;
+}
 
 // Cart external endpoints CART-EXT-01..04 (Cart ICD v1.2 §4, §5.1), run
 // against the real cart schema in PGlite. Covers STP v1.1 §13.3 Shopping Cart
@@ -213,6 +231,8 @@ describe('GET /cart (CART-EXT-01)', () => {
     ['signed with a foreign key', userAuth('user-1', { privateKey: generateTestKeyPair().privateKey })],
     ['from another issuer', userAuth('user-1', { claims: { iss: 'someone-else' } })],
     ['a refresh token', userAuth('user-1', { claims: { token_type: 'refresh' } })],
+    ['missing token_type', userAuth('user-1', { claims: { token_type: undefined } })],
+    ['HS256 with a shared secret (no HS256 fallback)', `Bearer ${hs256Token()}`],
     ['not a bearer token', 'Basic dXNlcjpwYXNz'],
   ])('returns 401 UNAUTHORIZED for an access token that is %s', async (_what, header) => {
     const scripted = scriptedDb();

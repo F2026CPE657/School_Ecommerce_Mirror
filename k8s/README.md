@@ -62,13 +62,15 @@ laptop :8081 ──> kind node :30080 ──> Service "gateway" ──> gateway 
 
 ## Secrets
 
-No secret is committed to git (SDD §2.3). On the first deploy to a cluster, `up.sh` and `up-ghcr.sh` (`ensure_secrets` in `lib.sh`) generate three **Secrets** with `openssl` and create them with `kubectl create secret`:
+No secret is committed to git (SDD §2.3). On the first deploy to a cluster, `up.sh` and `up-ghcr.sh` (`ensure_secrets` in `lib.sh`) generate three **Secrets** with `openssl` and create them by piping the manifest to `kubectl create -f -`, so the values never appear in the process list or on disk:
 
 | Secret | Keys | Given to |
 |---|---|---|
 | `database-credentials` | `PGPASSWORD` (random) | Postgres and every service |
 | `service-keys` | `JWT_PUBLIC_KEY`, `INTERNAL_API_KEY` (random) | auth, product-search, cart, checkout |
 | `auth-signing-key` | `JWT_PRIVATE_KEY` (a fresh RSA key pair's private half) | auth only |
+
+**Choosing the values:** any of `PGPASSWORD`, `JWT_PRIVATE_KEY` + `JWT_PUBLIC_KEY` (both or neither), or `INTERNAL_API_KEY` set in your shell when a Secret is created is used instead of a random value.
 
 Later runs keep them, since the database volume and any issued tokens depend on them; `down.sh` deletes the cluster and the secrets with it. To rotate the keys: `kubectl delete secret service-keys auth-signing-key -n ecommerce`, then re-run `up.sh` (everyone has to log in again). The deployments also set the service URLs the services call each other by: `PRODUCT_SEARCH_URL` (cart), `AUTH_URL` and `CART_URL` (checkout), and all four on the gateway, which also gets its per-IP rate limit (`RATE_LIMIT_MAX` 100 per `RATE_LIMIT_WINDOW_MS` 60000) and no database settings (it has no database; its `/ready` checks only itself). Auth gets `TRUST_PROXY=uniquelocal`, so its per-IP login lockout uses the client IP the gateway appends to `X-Forwarded-For`. The gateway serves plain HTTP here; it terminates TLS 1.2+ when `TLS_CERT_PATH`/`TLS_KEY_PATH` point at a mounted certificate (see the root README). Each service that owns a schema also gets its connection string (`AUTH_DB_URL`, `SEARCH_DB_URL`, `CART_DB_URL`, `CHECKOUT_DB_URL`), built from the `PG*` settings; it sets `search_path` to its schema (auth, search, cart, checkout) and applies its own migrations when it starts.
 

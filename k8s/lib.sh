@@ -70,7 +70,10 @@ require_cluster() {
 #   database-credentials  PGPASSWORD for Postgres and every service
 #   service-keys          JWT_PUBLIC_KEY + INTERNAL_API_KEY (auth, product-search,
 #                         cart, checkout)
-#   auth-signing-key      JWT_PRIVATE_KEY (auth only)
+#   auth-signing-key      JWT_PRIVATE_KEY (auth only, so the signing key exists
+#                         only in the Auth container; TC-SEC-001)
+# Any of PGPASSWORD, JWT_PRIVATE_KEY + JWT_PUBLIC_KEY (both or neither), or
+# INTERNAL_API_KEY set in the environment is used instead of a random value.
 # Existing secrets are kept, since the database volume and issued tokens
 # depend on them; down.sh deletes the cluster and the secrets with it. To
 # rotate the keys: kubectl delete secret service-keys auth-signing-key -n
@@ -79,24 +82,37 @@ ensure_secrets() {
   kubectl --context "$KUBE_CONTEXT" apply -f "$K8S_DIR/base/namespace.yaml" >/dev/null
 
   if ! k get secret database-credentials >/dev/null 2>&1; then
-    echo "==> Generating the database password (secret 'database-credentials')..."
-    k create secret generic database-credentials --from-literal=PGPASSWORD="$(openssl rand -hex 24)" >/dev/null
+    echo "==> Creating the 'database-credentials' secret."
+    create_secret database-credentials       PGPASSWORD "${PGPASSWORD:-$(openssl rand -hex 24)}"
   fi
 
   if ! k get secret service-keys >/dev/null 2>&1 || ! k get secret auth-signing-key >/dev/null 2>&1; then
-    echo "==> Generating the JWT key pair and internal API key (secrets 'service-keys', 'auth-signing-key')..."
-    local tmp
-    tmp="$(abs_dir "$(mktemp -d)")"
-    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$tmp/private.pem" 2>/dev/null
-    openssl pkey -in "$tmp/private.pem" -pubout -out "$tmp/public.pem"
+    echo "==> Creating the 'service-keys' and 'auth-signing-key' secrets."
+    local private_key="${JWT_PRIVATE_KEY:-}" public_key="${JWT_PUBLIC_KEY:-}"
+    if [ -z "$private_key" ] || [ -z "$public_key" ]; then
+      # The same kind of pair as npm run keys:generate: PKCS#8 + SPKI PEM.
+      private_key="$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null)"
+      public_key="$(printf '%s\n' "$private_key" | openssl pkey -pubout)"
+    fi
     # Replace both together, so the public key always matches the private one.
     k delete secret service-keys auth-signing-key --ignore-not-found >/dev/null
-    k create secret generic auth-signing-key --from-file=JWT_PRIVATE_KEY="$tmp/private.pem" >/dev/null
-    k create secret generic service-keys \
-      --from-file=JWT_PUBLIC_KEY="$tmp/public.pem" \
-      --from-literal=INTERNAL_API_KEY="$(openssl rand -hex 32)" >/dev/null
-    rm -rf "$tmp"
+    create_secret auth-signing-key JWT_PRIVATE_KEY "$private_key"
+    create_secret service-keys       JWT_PUBLIC_KEY "$public_key"       INTERNAL_API_KEY "${INTERNAL_API_KEY:-$(openssl rand -hex 32)}"
   fi
+}
+
+# create_secret <name> <key> <value> [<key> <value> ...]
+# Sends the Secret to kubectl on stdin rather than as arguments or temp files,
+# so the values never show up in the process list or on disk. They're
+# base64-encoded because a PEM spans several lines.
+create_secret() {
+  local name="$1"; shift
+  { printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\ntype: Opaque\ndata:\n' "$name"
+    while [ "$#" -gt 0 ]; do
+      printf '  %s: %s\n' "$1" "$(printf '%s' "$2" | base64 | tr -d '\n')"
+      shift 2
+    done
+  } | k create -f - >/dev/null
 }
 
 # The services that own a database schema (SDD v1.2 §2.3) and create it with
