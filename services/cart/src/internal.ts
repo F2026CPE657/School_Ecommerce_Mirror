@@ -1,100 +1,103 @@
+// Internal route the Checkout/Order Service calls before payment
+// authorization (Cart ICD v1.2 §5.4, CART-INT-01). Implements SRS v1.2 FR-3.9
+// (re-check every line against current inventory before checkout) and
+// FR-3.12 (the guest-cart merge applies here too), and supports FR-3.10
+// (supplies the cart and its snapshots for conversion to an order);
+// docs/srs.md. CART-INT-02 (clearing the cart) is a direct write inside
+// Checkout's order-placement transaction and has no route here.
+
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 
-import { ApiError, requireServiceToken } from '@ecommerce/shared';
-import type { Db } from '@ecommerce/shared';
+import { ApiError, requireInternalKey } from '@ecommerce/shared';
+import type { TransactionalDb } from '@ecommerce/shared';
 
-import { INTERNAL_CALLERS } from './auth.ts';
 import type { AuthConfig } from './auth.ts';
 import { getItems, subtotal } from './carts.ts';
-import type { CartStatus } from './carts.ts';
+import type { CartItem, CartStatus } from './carts.ts';
+import type { ProductCatalog } from './catalog.ts';
+import { readCredentials } from './identity.ts';
+import type { MergeResult } from './identity.ts';
+import { resolveCartWithMerge } from './merge.ts';
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** A line item as the Checkout/Order Service sees it (OpenAPI InternalCartItem). */
-export interface InternalCartItem {
-  productId: string;
-  quantity: number;
-  unitPriceSnapshot: string;
-}
-
-/** GET /internal/carts/{cartId}'s response body (OpenAPI InternalCartResponse). */
+/**
+ * CART-INT-01's response body: the Cart representation (Cart ICD Table 6-1)
+ * without itemCount, with the same line items as CART-EXT-01 (Table 6-2).
+ */
 export interface InternalCartResponse {
   cartId: string;
   status: CartStatus;
-  items: InternalCartItem[];
+  items: CartItem[];
   subtotal: string;
+  /** Only on the response to the request that merged a guest cart (ICD §4.1). */
+  merge?: MergeResult;
+}
+
+export interface InternalRouteOptions {
+  /** GUEST_CART_TTL_SECONDS (FR-3.6). */
+  guestCartTtlSeconds: number;
 }
 
 /**
- * The service-to-service routes (ICD §5.4, CART-INT-01..02). Not routed by the
- * API Gateway, and only the Checkout/Order Service's token is accepted.
+ * The service-to-service routes (Cart ICD §5.4). Not routed by the API
+ * Gateway; a missing or wrong X-Internal-Key is 401 UNAUTHORIZED before
+ * anything else is looked at (ICD §9.4).
  */
-export function createInternalRouter(db: Db, auth: AuthConfig): Router {
+export function createInternalRouter(
+  db: TransactionalDb,
+  catalog: ProductCatalog,
+  auth: AuthConfig,
+  { guestCartTtlSeconds }: InternalRouteOptions,
+): Router {
   const router = Router();
 
-  router.use('/internal', requireServiceToken(auth.serviceJwtSecret, INTERNAL_CALLERS));
+  router.use('/internal', requireInternalKey(auth.internalApiKey));
 
-  // Read a cart for order conversion, the first step of the checkout saga
-  // (CART-INT-01).
-  router.get('/internal/carts/:cartId', async (req: Request<{ cartId: string }>, res: Response) => {
-    const { cartId } = req.params;
-    const status = await cartStatus(db, cartId);
-    if (status === 'CONVERTED') throw alreadyConverted();
+  // Resolve and read the acting cart for checkout (CART-INT-01). The
+  // customer's forwarded credential (bearer and/or X-Cart-Session-Token)
+  // resolves the cart exactly as on /cart (ICD §4), except that no cart is
+  // ever created: nothing resolved is 404 CART_NOT_FOUND.
+  // FR-3.12: with both credentials forwarded, the guest cart is merged first
+  // (ICD §4.1; the merge creates the user's cart if needed), so a guest who
+  // logs in during checkout continues with the merged cart.
+  // FR-3.9: every line is re-checked against current inventory (PCAT-INT-01);
+  // short lines, and lines whose product left the catalog, are 409
+  // INSUFFICIENT_INVENTORY listing their productIds.
+  // FR-3.10: supplies the cart's lines and snapshots for conversion to an
+  // order.
+  router.get('/internal/carts/current', async (req: Request, res: Response) => {
+    const creds = readCredentials(req, auth);
+    const cart = await resolveCartWithMerge(db, catalog, creds, { create: false, guestCartTtlSeconds });
+    if (!cart) throw new ApiError('CART_NOT_FOUND', 'No active cart for this customer');
 
-    const items = await getItems(db, cartId);
+    const items = await getItems(db, cart.cartId);
+    await recheckInventory(catalog, items);
+
     const body: InternalCartResponse = {
-      cartId,
-      status,
-      items: items.map(({ productId, quantity, unitPriceSnapshot }) => ({ productId, quantity, unitPriceSnapshot })),
+      cartId: cart.cartId,
+      status: 'ACTIVE',
+      items,
       subtotal: subtotal(items),
+      ...(cart.merge ? { merge: cart.merge } : {}),
     };
     res.json(body);
-  });
-
-  // Empty a cart and mark it CONVERTED, once payment is authorized
-  // (CART-INT-02). One statement, so a cart is never left half-cleared; a
-  // retry finds it already CONVERTED and gets a 409.
-  router.post('/internal/carts/:cartId/clear', async (req: Request<{ cartId: string }>, res: Response) => {
-    const { cartId } = req.params;
-    if (!UUID.test(cartId)) throw cartNotFound();
-
-    const { rows } = await db.query(
-      `WITH cleared AS (
-         UPDATE carts SET status = 'CONVERTED', updated_at = now()
-         WHERE id = $1 AND status <> 'CONVERTED'
-         RETURNING id, status
-       ), emptied AS (
-         DELETE FROM cart_items WHERE cart_id IN (SELECT id FROM cleared)
-       )
-       SELECT id AS "cartId", status FROM cleared`,
-      [cartId],
-    );
-    if (rows[0]) {
-      res.json(rows[0]);
-      return;
-    }
-    // Nothing cleared: tell "no such cart" from "already converted".
-    await cartStatus(db, cartId);
-    throw alreadyConverted();
   });
 
   return router;
 }
 
-/** The cart's status; throws 404 CART_NOT_FOUND if there's no such cart. */
-async function cartStatus(db: Db, cartId: string): Promise<CartStatus> {
-  if (!UUID.test(cartId)) throw cartNotFound();
-  const { rows } = await db.query('SELECT status FROM carts WHERE id = $1', [cartId]);
-  const cart = rows[0] as { status: CartStatus } | undefined;
-  if (!cart) throw cartNotFound();
-  return cart.status;
-}
-
-function cartNotFound(): ApiError {
-  return new ApiError(404, 'CART_NOT_FOUND', 'No such cart');
-}
-
-function alreadyConverted(): ApiError {
-  return new ApiError(409, 'CART_ALREADY_CONVERTED', 'This cart has already been converted to an order');
+/**
+ * FR-3.9: throws 409 INSUFFICIENT_INVENTORY, with details.productIds, if any
+ * line's quantity exceeds the product's current inventoryCount; a product
+ * PCAT-INT-01 no longer finds counts as zero inventory. An unreachable
+ * catalog propagates as 502 DEPENDENCY_UNAVAILABLE (ICD §5.3).
+ */
+async function recheckInventory(catalog: ProductCatalog, items: CartItem[]): Promise<void> {
+  const products = await Promise.all(items.map((item) => catalog.getProduct(item.productId)));
+  const productIds = items
+    .filter((item, i) => item.quantity > (products[i]?.inventoryCount ?? 0))
+    .map((item) => item.productId);
+  if (productIds.length > 0) {
+    throw new ApiError('INSUFFICIENT_INVENTORY', 'One or more items exceed available inventory', { productIds });
+  }
 }

@@ -1,0 +1,1966 @@
+openapi: 3.0.3
+info:
+  title: FreshCart Checkout/Order Service API
+  version: "1.2.0"
+  description: >-
+    REST interface of the FreshCart Checkout/Order Service: the multi-step
+    checkout wizard (shipping address, payment-method listing and selection,
+    order-summary review, order confirmation) for guest and registered
+    customers, order history, order detail and order status for registered
+    customers, and the internal order-status transition route used by
+    administrative / fulfilment tooling.
+
+
+    This document is generated from the FreshCart Checkout/Order Service
+    Interface Control Document (ICD) v1.2 (docs/icd/checkout-order-service.md),
+    which remains the source of truth for interface behaviour, error semantics
+    and traceability to SRS v1.2, SDD v1.2 and STP v1.1 (as amended,
+    1.2 amended, 2026-10-26).
+
+
+    **Identification (ICD §4.1).** No endpoint accepts a cartId; the acting
+    cart is implicit in the caller's credential. Checkout endpoints
+    (CHK-EXT-01 to CHK-EXT-05) accept either `Authorization: Bearer
+    <accessToken>` (RS256 JWT issued by the Auth Service) or
+    `X-Cart-Session-Token` (guest). A request carrying both is treated as
+    authenticated; both headers are forwarded to the Cart Service, which may
+    merge the guest cart into the user's cart, making any issued summary
+    stale. CHK-EXT-01, CHK-EXT-04 and CHK-EXT-05 resolve the acting cart
+    through Cart Service CART-INT-01; CHK-EXT-02 and CHK-EXT-03 use the
+    credential for identification only (no cart resolution, no active cart
+    required). Unlike the Cart Service, Checkout never creates a cart: an
+    absent token, or on CHK-EXT-01/04/05 a guest token that resolves no ACTIVE
+    guest cart, returns 401 UNAUTHORIZED. Order endpoints (`/orders/*`,
+    CHK-EXT-06 to CHK-EXT-08) require a bearer access token (registered users
+    only). Per SDD §5.4, any missing, malformed, invalid or expired access
+    token returns 401 UNAUTHORIZED (no TOKEN_INVALID / TOKEN_EXPIRED
+    distinction).
+
+
+    **Common errors (ICD §7).** 500 INTERNAL_ERROR and 503
+    SERVICE_UNAVAILABLE (database unreachable; no change made, retryable)
+    apply to every operation; 429 RATE_LIMITED applies to every public
+    operation routed through the API Gateway (not to /internal/*). The
+    Gateway keeps one fixed-window budget per source IP shared across all
+    routed public endpoints of all services (RATE_LIMIT_MAX, default 100,
+    per RATE_LIMIT_WINDOW_MS, default 60000). A body that is not valid JSON
+    returns 400 VALIDATION_ERROR ("The request body could not be parsed as
+    JSON."), and a body field not defined by the operation's schema
+    returns 400 VALIDATION_ERROR naming it in `details.field`.
+
+
+    **Order of checks (ICD §5.1.1).** When several checks fail, the first
+    in this order decides the response: unparseable JSON (400); on
+    CHK-EXT-05 the Idempotency-Key header (400, before the credential);
+    the credential (401); the body or query (400); on CHK-EXT-05 the
+    idempotency lookup (replay or 409 IDEMPOTENCY_KEY_REUSED); CART-INT-01
+    on CHK-EXT-01/04/05 (401, 409, 502); AUTH-INT-01 on CHK-EXT-01 (403,
+    502); the checkout session (409, 410) and summaryVersion (409); then
+    the Payment Gateway. CHK-EXT-07/08 check the credential (401) before
+    the orderId (403); CHK-INT-01 checks X-Internal-Key (401) before
+    parsing the body.
+
+
+    **Gateway timing (ICD §8).** Any response for which a Payment Gateway
+    call was made (CHK-EXT-03 after describeToken; CHK-EXT-05 after
+    authorize, including a void; CHK-INT-01 on a transition to CANCELLED)
+    carries `Server-Timing: gateway;dur=<ms>`, summed over the request's
+    gateway calls, whether the call succeeded or failed.
+
+
+    **Step sequencing (ICD §4.2).** Payment selection requires a completed
+    address step, the summary requires a completed payment step, and
+    confirmation requires a summary issued for the current state; an
+    out-of-order call returns 409 CHECKOUT_STEP_OUT_OF_ORDER with
+    `details.requiredStep`. Re-submitting an earlier step invalidates every
+    later one; a cart change after a summary makes confirmation return 409
+    SUMMARY_STALE. Sessions expire CHECKOUT_SESSION_TTL_SECONDS (default
+    1800 s) after the last successful step (410 CHECKOUT_SESSION_EXPIRED).
+
+
+    **Payment data (ICD §9.2).** Card data is entered only into the Payment
+    Gateway's client-side SDK; FreshCart receives an opaque single-use
+    payment token, never raw card data, and never returns the token. Card
+    brand and last four digits are the only card data persisted.
+    Address validation is local format checking only; the external
+    address-validation interface (§5.7) is withdrawn.
+
+
+    **Internal endpoints.** Paths under `/internal/*` (CHK-INT-01) are
+    service-to-service routes protected by the shared `X-Internal-Key`
+    header alone (§9.5; no customer credential). They are never routed by,
+    and are not reachable through, the API Gateway.
+
+
+    **Interfaces consumed (not paths in this spec).** The service also
+    consumes interfaces owned by other ICDs, which are therefore not modelled
+    here: Cart Service CART-INT-01 `GET /internal/carts/current` (acting-cart
+    resolution and availability re-check, §5.3; X-Internal-Key plus the
+    forwarded customer credential); the CART-INT-02 cart-clearing direct
+    write in the order transaction (§5.3); Auth Service AUTH-INT-01
+    `GET /internal/auth/addresses/{addressId}` (saved-address retrieval,
+    §5.4; X-Internal-Key plus the forwarded access token) and local JWT
+    verification; the direct cross-schema inventory
+    decrement / restore on the Product Search Service's products table
+    (§5.5); the embedded Payment Integration Adapter (describeToken,
+    authorize → {approved, gatewayReference, declineCategory}, void → boolean)
+    to the stub Payment Gateway (§5.6); and the asynchronous Notification
+    Component (ORDER_CONFIRMATION, ORDER_STATUS_CHANGED, §5.8).
+  contact:
+    name: FreshCart QA / Architecture Team
+externalDocs:
+  description: FreshCart Checkout/Order Service ICD v1.2 (source of truth)
+  url: ../icd/checkout-order-service.md
+
+servers:
+  - url: http://localhost:8080
+    description: >-
+      API Gateway (integration environment, SDD §2.3). Forwards /checkout/*
+      and /orders/* to the Checkout/Order Service and never routes
+      /internal/* (ICD §5.1). The Gateway serves HTTPS (TLS 1.2+) only when
+      TLS_CERT_PATH and TLS_KEY_PATH are set (use https://localhost:8080
+      then); otherwise it serves plain HTTP, for development only.
+      Production deployments terminate TLS 1.2+ at the Gateway (ICD §9.1).
+  - url: http://localhost:3004
+    description: >-
+      Checkout/Order Service reached directly in development (SDD §2.3 assigns
+      the domain services ports 3001-3004; Checkout is 3004), and for
+      /internal/* routes on the internal network.
+
+tags:
+  - name: Checkout
+    description: Multi-step checkout wizard, guest or registered (ICD §5.1, CHK-EXT-01 to CHK-EXT-05).
+  - name: Orders
+    description: Order history, detail and status for registered users (ICD §5.1, CHK-EXT-06 to CHK-EXT-08).
+  - name: Internal
+    description: >-
+      Internal routes (ICD §5.9, §9.5) protected by X-Internal-Key; not
+      reachable through the API Gateway.
+
+paths:
+  /checkout/address:
+    post:
+      tags: [Checkout]
+      operationId: submitShippingAddress
+      summary: Submit shipping address (step 1)
+      description: >-
+        Collects the shipping address for the acting cart (FR-4.2) and opens or
+        updates its checkout session (§4.2). A registered user may reference a
+        saved address by `savedAddressId` (resolved through AUTH-INT-01,
+        FR-4.4) or supply a new `address`; exactly one of the two must be
+        given. A guest must supply a new address and `contactEmail` (recipient
+        of order notifications, FR-4.16); `contactEmail` is ignored (not
+        validated) when authenticated, and the access token's email claim is
+        used instead. Fields are validated locally with format checks only; no
+        external address-validation service is used (FR-4.3, §5.7).
+
+
+        Side effects: creates or updates the checkout_sessions row (step =
+        ADDRESS_COMPLETE) and clears any previous payment selection and summary
+        version. Reads the acting cart through CART-INT-01 to detect an empty
+        cart. Records the caller's identity on the session (user_id, or the
+        hash of a guest's session token) so that CHK-EXT-03 can locate it
+        without resolving the cart.
+      x-interface-id: CHK-EXT-01
+      x-traces-to: [FR-3.7, FR-4.1, FR-4.2, FR-4.3, FR-4.4, TC-CART-013, TC-CHK-001, TC-CHK-002, TC-CHK-003, TC-CHK-004, TC-CHK-005, TC-CHK-006]
+      security:
+        - bearerAuth: []
+        - cartSessionToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitAddressRequest'
+            examples:
+              newAddressGuest:
+                summary: Guest supplying a new address
+                value:
+                  address:
+                    line1: 123 Main St
+                    line2: Apt 4
+                    city: Huntsville
+                    region: AL
+                    postalCode: "35801"
+                    country: US
+                  contactEmail: guest@example.com
+              savedAddress:
+                summary: Registered user referencing a saved address
+                value:
+                  savedAddressId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+      responses:
+        '200':
+          description: Address step complete; checkout session opened or updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AddressStepResponse'
+        '400':
+          description: >-
+            VALIDATION_ERROR: a required address field is missing or malformed;
+            both or neither of savedAddressId and address were supplied; a guest
+            omitted contactEmail or supplied a malformed one; a guest supplied
+            savedAddressId; or the body contains a field not defined by the
+            schema. details.field names the offending field when there is one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                badCountry:
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: address.country must be an ISO 3166-1 alpha-2 code, e.g. "US".
+                      details:
+                        field: address.country
+                bothOrNeither:
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: Provide exactly one of savedAddressId or address.
+                      details: {}
+                guestSavedAddress:
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: savedAddressId is available to signed-in customers only.
+                      details:
+                        field: savedAddressId
+        '401':
+          $ref: '#/components/responses/UnauthorizedCart'
+        '403':
+          description: >-
+            FORBIDDEN: the saved address does not exist or is not owned by the
+            authenticated user (surfaced unchanged from AUTH-INT-01, which does
+            not disclose which).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Access denied.
+                  details: {}
+        '409':
+          description: >-
+            CART_EMPTY: the acting cart contains no items, or a registered user
+            has no ACTIVE cart (§5.3); checkout cannot begin.
+            INSUFFICIENT_INVENTORY: the CART-INT-01 availability re-check
+            reports that one or more items can no longer be fulfilled in the
+            requested quantity (details.productIds).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                cartEmpty:
+                  value:
+                    error:
+                      code: CART_EMPTY
+                      message: Your cart is empty.
+                      details: {}
+                insufficientInventory:
+                  value:
+                    error:
+                      code: INSUFFICIENT_INVENTORY
+                      message: Some items are no longer available in the requested quantity.
+                      details:
+                        productIds: [9b2f6c1e-4d1a-4a8e-9f7b-2a1c3d4e5f60]
+        '502':
+          description: >-
+            DEPENDENCY_UNAVAILABLE: the Auth Service (saved-address lookup) or
+            the Cart Service (cart resolution) could not be reached or returned
+            an unexpected response; no checkout session was created or changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: DEPENDENCY_UNAVAILABLE
+                  message: A required service is temporarily unavailable.
+                  details: {}
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /checkout/payment-methods:
+    get:
+      tags: [Checkout]
+      operationId: listPaymentMethods
+      summary: List available payment methods
+      description: >-
+        Returns the payment methods currently enabled for checkout (FR-4.5),
+        configured through PAYMENT_METHODS_ENABLED, and tells the client which
+        Payment Gateway client-side SDK flow to use to obtain a payment token.
+        Identification only (§4.1): any valid bearer token or a guest session
+        token is accepted; CART-INT-01 is not invoked and no active cart is
+        required. Does not require or alter a checkout session.
+      x-interface-id: CHK-EXT-02
+      x-traces-to: [FR-4.5, TC-CHK-007, TC-CHK-008]
+      security:
+        - bearerAuth: []
+        - cartSessionToken: []
+      responses:
+        '200':
+          description: Enabled payment methods.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentMethodsResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedIdentify'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /checkout/payment-method:
+    post:
+      tags: [Checkout]
+      operationId: selectPaymentMethod
+      summary: Select payment method (step 2)
+      description: >-
+        Records the selected payment method against the checkout session. The
+        client first collects payment details in the Payment Gateway's
+        client-side SDK, which returns an opaque single-use `paymentToken`;
+        only that token is sent to FreshCart. Raw card fields (e.g.
+        cardNumber, pan, cvv) are rejected with 400 and never logged. The
+        service calls the adapter's describeToken operation and retains only
+        the display attributes (brand, last four digits; no expiry date or
+        other card data is persisted). No funds are reserved at this step
+        (FR-4.6). Identification only (§4.1): CART-INT-01 is not invoked and
+        no active cart is required; the caller's open checkout session is
+        located from the identity recorded on it by CHK-EXT-01.
+
+
+        Side effects: updates checkout_sessions (step = PAYMENT_COMPLETE,
+        method, token reference, display attributes) and clears any previously
+        issued summary version.
+      x-interface-id: CHK-EXT-03
+      x-traces-to: [FR-4.1, FR-4.5, FR-4.6, TC-CHK-001, TC-CHK-002, TC-CHK-003, TC-CHK-007, TC-CHK-008, TC-CHK-009, TC-SEC-004]
+      security:
+        - bearerAuth: []
+        - cartSessionToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SelectPaymentMethodRequest'
+            example:
+              method: CARD
+              paymentToken: tok_1Nv0dE2eZvKYlo2C
+      responses:
+        '200':
+          description: Payment step complete.
+          headers:
+            Server-Timing:
+              $ref: '#/components/headers/ServerTiming'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentStepResponse'
+        '400':
+          description: >-
+            VALIDATION_ERROR: a required field is missing, method is not an
+            enabled value, or the body contains any other field, including
+            raw card fields (e.g. cardNumber, pan, cvv), which are rejected
+            and never logged (the message names the field, never its value).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                rawCardField:
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: Unexpected field cardNumber.
+                      details:
+                        field: cardNumber
+                methodNotEnabled:
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: 'method must be one of: CARD, DIGITAL_WALLET.'
+                      details:
+                        field: method
+        '401':
+          $ref: '#/components/responses/UnauthorizedIdentify'
+        '409':
+          description: >-
+            CHECKOUT_STEP_OUT_OF_ORDER: the caller has no open checkout session,
+            or the address step has not been completed for it;
+            details.requiredStep names the step that must be completed first
+            (§4.2).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: CHECKOUT_STEP_OUT_OF_ORDER
+                  message: Complete the shipping address step first.
+                  details:
+                    requiredStep: ADDRESS
+        '410':
+          description: >-
+            CHECKOUT_SESSION_EXPIRED: the checkout session has exceeded its
+            lifetime (§4.2); the stored payment token is discarded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: CHECKOUT_SESSION_EXPIRED
+                  message: Your checkout session has expired.
+                  details: {}
+        '422':
+          description: >-
+            PAYMENT_TOKEN_INVALID: the Payment Gateway reports the token as
+            unknown, expired, or already used.
+          headers:
+            Server-Timing:
+              $ref: '#/components/headers/ServerTiming'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: PAYMENT_TOKEN_INVALID
+                  message: Payment details could not be verified. Please re-enter them.
+                  details: {}
+        '502':
+          description: >-
+            PAYMENT_GATEWAY_UNAVAILABLE: the Payment Gateway could not be
+            reached to describe the token, or its circuit breaker is open.
+          headers:
+            Server-Timing:
+              $ref: '#/components/headers/ServerTiming'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: PAYMENT_GATEWAY_UNAVAILABLE
+                  message: Payments are temporarily unavailable. Please try again shortly.
+                  details: {}
+        '504':
+          description: >-
+            PAYMENT_GATEWAY_TIMEOUT: the Payment Gateway did not respond to
+            describeToken within PAYMENT_GATEWAY_TIMEOUT_MS (§5.6.2).
+          headers:
+            Server-Timing:
+              $ref: '#/components/headers/ServerTiming'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: PAYMENT_GATEWAY_TIMEOUT
+                  message: Payment timed out. You have not been charged.
+                  details: {}
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /checkout/summary:
+    get:
+      tags: [Checkout]
+      operationId: getOrderSummary
+      summary: Retrieve order summary for review (step 3)
+      description: >-
+        Returns the complete order summary the customer must review before
+        submission (FR-4.9): items, quantities, unit prices (cart price
+        snapshots read through CART-INT-01), line totals, subtotal, tax,
+        shipping fee and total (Table 6-7), the shipping address and a masked
+        payment description. `summaryVersion` fingerprints everything shown and
+        must be echoed to CHK-EXT-05.
+
+
+        Side effects: sets checkout_sessions.step = REVIEWED and stores the
+        summary version. Reads the cart without locking; reserves no inventory
+        or funds.
+      x-interface-id: CHK-EXT-04
+      x-traces-to: [FR-4.1, FR-4.9, TC-CHK-001, TC-CHK-002, TC-CHK-003, TC-CHK-014]
+      security:
+        - bearerAuth: []
+        - cartSessionToken: []
+      responses:
+        '200':
+          description: Order summary for review.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderSummaryResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedCart'
+        '409':
+          description: >-
+            CHECKOUT_STEP_OUT_OF_ORDER: the caller has no open checkout session
+            for the acting cart (details.requiredStep ADDRESS), or the payment
+            step has not been completed for it (details.requiredStep PAYMENT).
+            CART_EMPTY: all items were removed from the cart after checkout
+            began, or a registered user has no ACTIVE cart (§5.3).
+            INSUFFICIENT_INVENTORY: the CART-INT-01 availability re-check
+            reports that one or more items can no longer be fulfilled in the
+            requested quantity (details.productIds).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                stepOutOfOrder:
+                  value:
+                    error:
+                      code: CHECKOUT_STEP_OUT_OF_ORDER
+                      message: Complete the payment step first.
+                      details:
+                        requiredStep: PAYMENT
+                cartEmpty:
+                  value:
+                    error:
+                      code: CART_EMPTY
+                      message: Your cart is empty.
+                      details: {}
+                insufficientInventory:
+                  value:
+                    error:
+                      code: INSUFFICIENT_INVENTORY
+                      message: Some items are no longer available in the requested quantity.
+                      details:
+                        productIds: [9b2f6c1e-4d1a-4a8e-9f7b-2a1c3d4e5f60]
+        '410':
+          description: >-
+            CHECKOUT_SESSION_EXPIRED: the checkout session has exceeded its
+            lifetime (§4.2).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: CHECKOUT_SESSION_EXPIRED
+                  message: Your checkout session has expired.
+                  details: {}
+        '502':
+          description: >-
+            DEPENDENCY_UNAVAILABLE: the Cart Service could not be reached or
+            returned an unexpected response; the request made no change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: DEPENDENCY_UNAVAILABLE
+                  message: A required service is temporarily unavailable.
+                  details: {}
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /checkout/confirm:
+    post:
+      tags: [Checkout]
+      operationId: confirmOrder
+      summary: Confirm and place order
+      description: >-
+        Places the order the customer has just reviewed (ICD §4.3). Requires
+        the session to be in step REVIEWED and `summaryVersion` to match the
+        current cart, address, payment selection, tax and shipping after the
+        Cart Service re-validates availability (FR-3.9). Payment is authorized
+        through the Payment Gateway before any database transaction opens
+        (FR-4.7); then one transaction decrements inventory (FR-4.13), creates
+        the order (status PLACED, FR-4.10, FR-4.11), records the payment
+        (AUTHORIZED), and converts and clears the cart (FR-3.10, FR-3.11). After
+        commit the ORDER_CONFIRMATION email is queued (FR-4.16). The 201 body is
+        the order confirmation (FR-4.12); for a guest it carries
+        `accountCreationOffer` (FR-3.8), and accepting it means the client calls
+        AUTH-EXT-01 directly.
+
+
+        **Idempotency (§9.6).** `Idempotency-Key` (UUID v4) is required. Only
+        a successful 201 is stored (inside the order transaction). A repeat
+        with the same key, body and identity within 24 hours replays the stored
+        status and body (201 and the original confirmation) with
+        `Idempotent-Replayed: true` and performs no further processing; a
+        repeat with a different body or identity returns 409
+        IDEMPOTENCY_KEY_REUSED. Failed attempts are not stored, so a retry
+        after any non-2xx response is processed afresh.
+
+
+        **Failure guarantee.** For every non-2xx response no order, order item,
+        payment, address snapshot or idempotency record exists, inventory is
+        unchanged, the cart remains ACTIVE and intact, and any authorization
+        already (or possibly, after a timeout) obtained is voided (§5.6.3). A
+        failed order transaction after approval returns 409 or, for any other
+        cause, 500 INTERNAL_ERROR.
+      x-interface-id: CHK-EXT-05
+      x-traces-to: [FR-1.19, FR-3.7, FR-3.8, FR-3.9, FR-3.10, FR-3.11, FR-4.7, FR-4.8, FR-4.10, FR-4.11, FR-4.12, FR-4.13, FR-4.16, TC-ACC-031, TC-CART-013, TC-CART-014, TC-CART-015, TC-CART-016, TC-CART-017, TC-CHK-010, TC-CHK-011, TC-CHK-012, TC-CHK-013, TC-CHK-015, TC-CHK-016, TC-CHK-017, TC-CHK-018, TC-CHK-019, TC-CHK-020, TC-CHK-024, TC-INT-001, TC-INT-002, TC-DB-002, TC-DB-004, TC-PERF-003, TC-REL-002]
+      security:
+        - bearerAuth: []
+        - cartSessionToken: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmOrderRequest'
+            example:
+              summaryVersion: sv_7f3a9c2e
+      responses:
+        '201':
+          description: >-
+            Order placed (or, with Idempotent-Replayed: true, the stored 201
+            result of the original successful request with the same
+            Idempotency-Key; a replay makes no gateway call and so carries no
+            Server-Timing header).
+          headers:
+            Location:
+              description: >-
+                `/orders/{orderId}`. Registered users only; absent for a guest
+                checkout.
+              schema:
+                type: string
+                example: /orders/7c9e6679-7425-40de-944b-e07fc1f90ae7
+            Idempotent-Replayed:
+              description: >-
+                Present with value `true` only when this response is a replay of
+                an earlier request with the same Idempotency-Key, body and
+                identity (§9.6).
+              schema:
+                type: string
+                enum: ['true']
+            Server-Timing:
+              $ref: '#/components/headers/ServerTiming'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderConfirmation'
+        '400':
+          description: >-
+            VALIDATION_ERROR: the Idempotency-Key header or summaryVersion is
+            missing or malformed, or the body contains a field other than
+            summaryVersion. The Idempotency-Key header is checked first, before
+            the credential, so a request with a missing or malformed key gets
+            this 400 even when its credential is also missing or invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Idempotency-Key header must be a UUID v4.
+                  details:
+                    field: Idempotency-Key
+        '401':
+          $ref: '#/components/responses/UnauthorizedCart'
+        '402':
+          description: >-
+            PAYMENT_DECLINED: the Payment Gateway declined the authorization.
+            details.declineCategory is one of INSUFFICIENT_FUNDS, CARD_EXPIRED,
+            DO_NOT_HONOR or OTHER; no gateway-internal text is disclosed.
+          headers:
+            Server-Timing:
+              $ref: '#/components/headers/ServerTiming'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: PAYMENT_DECLINED
+                  message: Your payment was declined.
+                  details:
+                    declineCategory: INSUFFICIENT_FUNDS
+        '409':
+          description: >-
+            CART_EMPTY: the acting cart has no items, or a registered user has
+            no ACTIVE cart (§5.3); raised by CART-INT-01 before authorization.
+            CHECKOUT_STEP_OUT_OF_ORDER: the session is not in the REVIEWED step
+            (details.requiredStep). SUMMARY_STALE: the cart, address, payment
+            selection, tax or shipping changed after the summary was issued;
+            call CHK-EXT-04 again. INSUFFICIENT_INVENTORY: one or more items can
+            no longer be fulfilled (details.productIds), raised by the
+            CART-INT-01 re-check before authorization or by the inventory
+            decrement inside the transaction (the authorization is then voided).
+            CART_ALREADY_CONVERTED: the cart was already converted by a
+            concurrent or prior confirmation under a different Idempotency-Key.
+            IDEMPOTENCY_KEY_REUSED: the key was previously used with a different
+            request body or identity. Server-Timing is present only on a 409
+            raised after authorization (from the rolled-back transaction).
+          headers:
+            Server-Timing:
+              $ref: '#/components/headers/ServerTiming'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                stepOutOfOrder:
+                  value:
+                    error:
+                      code: CHECKOUT_STEP_OUT_OF_ORDER
+                      message: Review your order before confirming.
+                      details:
+                        requiredStep: REVIEW
+                summaryStale:
+                  value:
+                    error:
+                      code: SUMMARY_STALE
+                      message: Your order changed since you reviewed it. Please review again.
+                      details: {}
+                insufficientInventory:
+                  value:
+                    error:
+                      code: INSUFFICIENT_INVENTORY
+                      message: Some items are no longer available in the requested quantity.
+                      details:
+                        productIds: [9b2f6c1e-4d1a-4a8e-9f7b-2a1c3d4e5f60]
+                cartAlreadyConverted:
+                  value:
+                    error:
+                      code: CART_ALREADY_CONVERTED
+                      message: This cart has already been ordered.
+                      details: {}
+                idempotencyKeyReused:
+                  value:
+                    error:
+                      code: IDEMPOTENCY_KEY_REUSED
+                      message: Idempotency-Key was used with a different request.
+                      details: {}
+                cartEmpty:
+                  value:
+                    error:
+                      code: CART_EMPTY
+                      message: Your cart is empty.
+                      details: {}
+        '410':
+          description: >-
+            CHECKOUT_SESSION_EXPIRED: the checkout session has exceeded its
+            lifetime (§4.2).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: CHECKOUT_SESSION_EXPIRED
+                  message: Your checkout session has expired.
+                  details: {}
+        '422':
+          description: >-
+            PAYMENT_TOKEN_INVALID: the Payment Gateway reports the payment
+            token as unknown, expired, or already used at authorization; no
+            transaction was opened (§5.6.3).
+          headers:
+            Server-Timing:
+              $ref: '#/components/headers/ServerTiming'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: PAYMENT_TOKEN_INVALID
+                  message: Payment details could not be verified. Please re-enter them.
+                  details: {}
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          description: >-
+            PAYMENT_GATEWAY_UNAVAILABLE: the Payment Gateway could not be
+            reached or its circuit breaker is open. DEPENDENCY_UNAVAILABLE: the
+            Cart Service could not be reached to read and re-validate the cart,
+            or returned an unexpected response; no payment was authorized and
+            nothing was written. Server-Timing is present on
+            PAYMENT_GATEWAY_UNAVAILABLE only.
+          headers:
+            Server-Timing:
+              $ref: '#/components/headers/ServerTiming'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                paymentGatewayUnavailable:
+                  value:
+                    error:
+                      code: PAYMENT_GATEWAY_UNAVAILABLE
+                      message: Payments are temporarily unavailable. Please try again shortly.
+                      details: {}
+                dependencyUnavailable:
+                  value:
+                    error:
+                      code: DEPENDENCY_UNAVAILABLE
+                      message: A required service is temporarily unavailable.
+                      details: {}
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          description: >-
+            PAYMENT_GATEWAY_TIMEOUT: the Payment Gateway did not respond within
+            PAYMENT_GATEWAY_TIMEOUT_MS; the possibly-approved authorization is
+            voided with the checkout attempt key.
+          headers:
+            Server-Timing:
+              $ref: '#/components/headers/ServerTiming'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: PAYMENT_GATEWAY_TIMEOUT
+                  message: Payment timed out. You have not been charged.
+                  details: {}
+
+  /orders:
+    get:
+      tags: [Orders]
+      operationId: listOrders
+      summary: List order history
+      description: >-
+        Returns a paginated list of every order placed by the authenticated
+        user (FR-1.20), newest first (ties broken by orderId, descending).
+        itemCount is the total quantity across the order's lines. Only orders
+        whose user_id equals the token's sub claim are returned; guest orders never appear. totalPages
+        is ceil(totalItems / pageSize), and 0 when totalItems is 0; a page
+        beyond totalPages is not an error and returns 200 with an empty
+        `orders` array.
+      x-interface-id: CHK-EXT-06
+      x-traces-to: [FR-1.20, TC-ACC-032, TC-SEC-006, TC-SEC-007]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: page
+          in: query
+          required: false
+          description: Page number, 1-based.
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: pageSize
+          in: query
+          required: false
+          description: Orders per page.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: status
+          in: query
+          required: false
+          description: Filter by order status (Table 6-6).
+          schema:
+            $ref: '#/components/schemas/OrderStatus'
+      responses:
+        '200':
+          description: >-
+            One page of the user's orders, newest first (empty when the page is
+            beyond totalPages).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderListResponse'
+        '400':
+          description: >-
+            VALIDATION_ERROR: a query parameter is out of range or not a
+            recognized value.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: pageSize must be an integer from 1 to 50.
+                  details:
+                    field: pageSize
+        '401':
+          $ref: '#/components/responses/UnauthorizedBearer'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /orders/{orderId}:
+    get:
+      tags: [Orders]
+      operationId: getOrder
+      summary: Retrieve order detail
+      description: >-
+        Returns the full detail of one past order (FR-1.21): items with
+        immutable unit prices, monetary totals, shipping-address snapshot,
+        masked payment description, current status and status history.
+        Ownership is enforced per §9.3: a malformed orderId, a nonexistent
+        order and another user's order all return the same 403 FORBIDDEN.
+      x-interface-id: CHK-EXT-07
+      x-traces-to: [FR-1.21, TC-ACC-033, TC-SEC-006, TC-SEC-007]
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OrderIdPath'
+      responses:
+        '200':
+          description: Order detail.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetail'
+        '401':
+          $ref: '#/components/responses/UnauthorizedBearer'
+        '403':
+          $ref: '#/components/responses/OrderForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /orders/{orderId}/status:
+    get:
+      tags: [Orders]
+      operationId: getOrderStatus
+      summary: Retrieve order status
+      description: >-
+        Returns only the current lifecycle status of an order (FR-4.14) for the
+        registered user's account dashboard (FR-4.15); a lightweight
+        alternative to CHK-EXT-07 intended for polling. Ownership is enforced
+        per §9.3 (malformed, nonexistent and foreign order ids all return 403).
+      x-interface-id: CHK-EXT-08
+      x-traces-to: [FR-4.14, FR-4.15, TC-CHK-023, TC-SEC-006, TC-SEC-007]
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OrderIdPath'
+      responses:
+        '200':
+          description: Current order status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderStatusResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedBearer'
+        '403':
+          $ref: '#/components/responses/OrderForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /internal/orders/{orderId}/status:
+    servers:
+      - url: http://localhost:3004
+        description: >-
+          Checkout/Order Service on the internal network only; the API Gateway
+          never routes /internal/* (§5.9, §9.5).
+    post:
+      tags: [Internal]
+      operationId: applyOrderStatusTransition
+      summary: Apply order status transition (internal)
+      description: >-
+        Internal route (Order.updateStatus()) invoked by administrative /
+        fulfilment tooling and the STP test harness; never routed by the API
+        Gateway. Authenticated by X-Internal-Key alone; no customer credential
+        is forwarded or required. Validates the requested transition against
+        Table 6-6 and applies it (FR-4.14). A transition to CANCELLED (FR-4.17)
+        first voids the payment authorization through the Payment Integration
+        Adapter, outside any database transaction, and then, in one short
+        transaction, records the status change (orders.status, updated_at,
+        order_status_history), sets payments.status to VOIDED and restores
+        inventory (§5.5); if the void fails nothing changes. No other
+        transition has a payment effect. After commit, ORDER_STATUS_CHANGED is
+        dispatched to orders.contact_email (§5.8). How the tooling
+        authenticates its human operators is out of scope (SRS §2.3).
+
+
+        X-Internal-Key is checked before anything else, including parsing the
+        body. A transition to CANCELLED returns `Server-Timing:
+        gateway;dur=<ms>` on every response produced after the void call;
+        other transitions make no gateway call and carry no Server-Timing.
+
+
+        **Known limitation (§5.9).** The void is made before the transaction
+        opens, so a concurrent transition can win the order lock in between:
+        if a cancellation races a transition to SHIPPED and SHIPPED commits
+        first, the cancellation's re-check under the lock returns 409
+        INVALID_STATUS_TRANSITION and the database is unchanged, but the
+        authorization has already been voided at the gateway (the order is
+        SHIPPED with its payment still recorded as AUTHORIZED). Acceptable
+        with the stub gateway, which holds no funds; a real gateway would need
+        re-authorization or reconciliation.
+      x-interface-id: CHK-INT-01
+      x-traces-to: [FR-4.14, FR-4.16, FR-4.17, TC-CHK-021, TC-CHK-022, TC-CHK-024, TC-CHK-025, TC-INT-008]
+      security:
+        - internalKey: []
+      parameters:
+        - $ref: '#/components/parameters/OrderIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatusTransitionRequest'
+            example:
+              newStatus: CANCELLED
+              reason: Customer requested cancellation before shipment.
+      responses:
+        '200':
+          description: >-
+            Transition applied. Server-Timing is present on a transition to
+            CANCELLED only.
+          headers:
+            Server-Timing:
+              $ref: '#/components/headers/ServerTiming'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusTransitionResponse'
+              example:
+                orderId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                status: PROCESSING
+                previousStatus: PLACED
+                updatedAt: '2026-10-26T18:30:00Z'
+        '400':
+          description: >-
+            VALIDATION_ERROR: orderId is not a well-formed UUID; newStatus is
+            missing or is not one of PROCESSING, SHIPPED, DELIVERED or
+            CANCELLED (any other value, including PLACED, is rejected here);
+            reason is not a string of at most 500 characters; or the body
+            contains any other field.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: newStatus must be one of PROCESSING, SHIPPED, DELIVERED, CANCELLED.
+                  details:
+                    field: newStatus
+        '401':
+          description: >-
+            UNAUTHORIZED: the X-Internal-Key header is missing or wrong
+            (checked first, before the body is parsed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: A valid X-Internal-Key header is required.
+                  details: {}
+        '404':
+          description: 'ORDER_NOT_FOUND: no order with the given identifier exists.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: ORDER_NOT_FOUND
+                  message: Order not found.
+                  details: {}
+        '409':
+          description: >-
+            INVALID_STATUS_TRANSITION: the transition from the current status to
+            newStatus is not permitted by Table 6-6 (details.currentStatus,
+            details.newStatus). Checked before any void and again after the
+            orders row is locked; Server-Timing is present only when a
+            cancellation's void was made before the re-check failed.
+          headers:
+            Server-Timing:
+              $ref: '#/components/headers/ServerTiming'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INVALID_STATUS_TRANSITION
+                  message: Cannot transition from SHIPPED to CANCELLED.
+                  details:
+                    currentStatus: SHIPPED
+                    newStatus: CANCELLED
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          description: >-
+            PAYMENT_GATEWAY_UNAVAILABLE: the gateway could not be reached to void
+            the authorization on a transition to CANCELLED, its circuit breaker
+            is open, or it did not accept the void (void returned false);
+            nothing is changed.
+          headers:
+            Server-Timing:
+              $ref: '#/components/headers/ServerTiming'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: PAYMENT_GATEWAY_UNAVAILABLE
+                  message: The payment service is temporarily unavailable.
+                  details: {}
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          description: >-
+            PAYMENT_GATEWAY_TIMEOUT: the void on a transition to CANCELLED did
+            not complete within PAYMENT_GATEWAY_TIMEOUT_MS; nothing is changed.
+          headers:
+            Server-Timing:
+              $ref: '#/components/headers/ServerTiming'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: PAYMENT_GATEWAY_TIMEOUT
+                  message: The payment service did not respond in time.
+                  details: {}
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        RS256 access token issued by the Auth Service (token_type = "access"),
+        verified locally with JWT_PUBLIC_KEY (Auth Service ICD §4.3; ICD §5.4):
+        RS256 only, exp required, iss = "freshcart-auth-service". sub
+        identifies the customer; the email claim (required) becomes
+        orders.contact_email. Any verification failure returns 401
+        UNAUTHORIZED (SDD §5.4).
+    cartSessionToken:
+      type: apiKey
+      in: header
+      name: X-Cart-Session-Token
+      description: >-
+        Opaque guest cart token issued by the Cart Service (ICD §4.1). Accepted
+        on CHK-EXT-01 to CHK-EXT-05 only. On CHK-EXT-01/04/05 it is resolved
+        through CART-INT-01 and a token resolving no ACTIVE guest cart returns
+        401; on CHK-EXT-02/03 it identifies the caller only. Checkout never
+        creates a cart.
+    internalKey:
+      type: apiKey
+      in: header
+      name: X-Internal-Key
+      description: >-
+        Shared internal secret matching INTERNAL_API_KEY (ICD §9.5; SDD
+        §4.5.2). The only credential on /internal/* routes, which the API
+        Gateway never routes; missing or wrong → 401 UNAUTHORIZED.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: >-
+        Client-generated UUID v4 (§5.1.1, §9.6). Only a successful 201 is
+        stored, for 24 hours; a repeat with the same body and identity replays
+        the stored status and body with Idempotent-Replayed: true, a repeat
+        with a different body or identity returns 409 IDEMPOTENCY_KEY_REUSED,
+        and failed attempts are not stored.
+      schema:
+        type: string
+        format: uuid
+        pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
+        example: 0f8fad5b-d9cb-469f-a165-70867728950e
+    OrderIdPath:
+      name: orderId
+      in: path
+      required: true
+      description: >-
+        Order identifier (a UUID, matched case-insensitively). A malformed
+        value is treated as an unknown order on CHK-EXT-07/08 (403 FORBIDDEN,
+        §9.3) and is 400 VALIDATION_ERROR (details.field orderId) on
+        CHK-INT-01.
+      schema:
+        type: string
+        format: uuid
+
+  headers:
+    ServerTiming:
+      description: >-
+        `gateway;dur=<ms>`: elapsed Payment Gateway time in milliseconds (one
+        decimal place), summed over every gateway call made while handling
+        this request (ICD §8; STP TC-PERF-003). Present whenever at least one
+        gateway call was made, whether it succeeded or failed; absent
+        otherwise. Passed back to the client by the API Gateway.
+      schema:
+        type: string
+        pattern: '^gateway;dur=\d+\.\d$'
+        example: gateway;dur=12.4
+
+  responses:
+    UnauthorizedCart:
+      description: >-
+        UNAUTHORIZED: no credential was supplied; the access token is
+        malformed, invalid, or expired (SDD §5.4); or a guest
+        X-Cart-Session-Token resolves no ACTIVE guest cart (§5.3).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            noCredential:
+              value:
+                error:
+                  code: UNAUTHORIZED
+                  message: Authentication required.
+                  details: {}
+            invalidToken:
+              value:
+                error:
+                  code: UNAUTHORIZED
+                  message: Access token is invalid or expired.
+                  details: {}
+            guestCartNotFound:
+              value:
+                error:
+                  code: UNAUTHORIZED
+                  message: Your cart session was not recognized.
+                  details: {}
+    UnauthorizedIdentify:
+      description: >-
+        UNAUTHORIZED: no credential was supplied, or the access token is
+        malformed, invalid, or expired (SDD §5.4). Identification only; no
+        cart is resolved.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: UNAUTHORIZED
+              message: Authentication required.
+              details: {}
+    UnauthorizedBearer:
+      description: >-
+        UNAUTHORIZED: the access token is missing, malformed, invalid, or
+        expired (SDD §5.4); no data is returned.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: UNAUTHORIZED
+              message: Authentication required.
+              details: {}
+    OrderForbidden:
+      description: >-
+        FORBIDDEN: no order with the given identifier is owned by the
+        authenticated user; returned uniformly whether the orderId is
+        malformed, the order does not exist, or it belongs to another user
+        (§9.3).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: FORBIDDEN
+              message: Access denied.
+              details: {}
+    RateLimited:
+      description: >-
+        RATE_LIMITED: the source IP exceeded its request budget at the API
+        Gateway: one fixed-window budget per source IP shared across all
+        routed public endpoints of all services (RATE_LIMIT_MAX, default 100,
+        per RATE_LIMIT_WINDOW_MS, default 60000 ms; §7). Public operations
+        only; never returned by /internal/* routes.
+      headers:
+        Retry-After:
+          description: Seconds until the source IP's rate-limit window resets.
+          schema:
+            type: integer
+            minimum: 0
+        RateLimit-Limit:
+          description: The per-IP request budget per window (present on every routed response).
+          schema:
+            type: integer
+        RateLimit-Remaining:
+          description: Requests left in the current window (present on every routed response).
+          schema:
+            type: integer
+        RateLimit-Reset:
+          description: Seconds until the current window resets (present on every routed response).
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: RATE_LIMITED
+              message: Too many requests. Try again later.
+              details: {}
+    InternalError:
+      description: >-
+        INTERNAL_ERROR: an unexpected server-side failure occurred; no
+        implementation detail is disclosed (§7). On CHK-EXT-05 this includes an
+        order transaction that failed after authorization for a non-409 cause
+        (rolled back, authorization voided, §5.6.3).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: INTERNAL_ERROR
+              message: An unexpected error occurred.
+              details: {}
+    ServiceUnavailable:
+      description: >-
+        SERVICE_UNAVAILABLE: the database is temporarily unreachable; no change
+        was made and the request may be retried (§7, §8.1; STP TC-INT-006).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: SERVICE_UNAVAILABLE
+              message: Service temporarily unavailable.
+              details: {}
+
+  schemas:
+    ErrorCode:
+      type: string
+      description: Checkout/Order Service error code catalog (ICD Table 7-1).
+      enum:
+        - VALIDATION_ERROR
+        - UNAUTHORIZED
+        - PAYMENT_DECLINED
+        - FORBIDDEN
+        - ORDER_NOT_FOUND
+        - CART_EMPTY
+        - CHECKOUT_STEP_OUT_OF_ORDER
+        - SUMMARY_STALE
+        - INSUFFICIENT_INVENTORY
+        - CART_ALREADY_CONVERTED
+        - IDEMPOTENCY_KEY_REUSED
+        - INVALID_STATUS_TRANSITION
+        - CHECKOUT_SESSION_EXPIRED
+        - PAYMENT_TOKEN_INVALID
+        - RATE_LIMITED
+        - INTERNAL_ERROR
+        - PAYMENT_GATEWAY_UNAVAILABLE
+        - DEPENDENCY_UNAVAILABLE
+        - SERVICE_UNAVAILABLE
+        - PAYMENT_GATEWAY_TIMEOUT
+
+    ErrorResponse:
+      type: object
+      description: >-
+        Uniform error envelope (ICD §7). Stack traces, raw database error text
+        and raw gateway responses are never included in details.
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details]
+          properties:
+            code:
+              $ref: '#/components/schemas/ErrorCode'
+            message:
+              type: string
+              description: Human-readable description.
+            details:
+              $ref: '#/components/schemas/ErrorDetails'
+
+    ErrorDetails:
+      type: object
+      description: >-
+        Structured, code-specific detail; empty object when none applies.
+      additionalProperties: true
+      properties:
+        field:
+          type: string
+          description: >-
+            VALIDATION_ERROR: the offending body field, header, path or query
+            parameter (e.g. address.postalCode, Idempotency-Key, pageSize,
+            orderId); omitted when the error concerns no single field.
+        requiredStep:
+          type: string
+          description: >-
+            CHECKOUT_STEP_OUT_OF_ORDER only: the step that must be completed
+            first (§4.2).
+          enum: [ADDRESS, PAYMENT, REVIEW]
+        currentStatus:
+          $ref: '#/components/schemas/OrderStatus'
+        newStatus:
+          type: string
+          description: INVALID_STATUS_TRANSITION only (CHK-INT-01), with currentStatus.
+        productIds:
+          type: array
+          description: INSUFFICIENT_INVENTORY only; the products that cannot be fulfilled.
+          items:
+            type: string
+            format: uuid
+        declineCategory:
+          $ref: '#/components/schemas/DeclineCategory'
+
+    DeclineCategory:
+      type: string
+      description: >-
+        PAYMENT_DECLINED only (CHK-EXT-05). No gateway-internal text is
+        disclosed.
+      enum: [INSUFFICIENT_FUNDS, CARD_EXPIRED, DO_NOT_HONOR, OTHER]
+
+    Money:
+      type: string
+      description: >-
+        Decimal string with exactly two fractional digits in the store's base
+        currency (§5.1.1); the accompanying currency field carries the ISO 4217
+        code. Stored as numeric(12,2).
+      pattern: '^\d{1,10}\.\d{2}$'
+      example: "4.99"
+
+    CurrencyCode:
+      type: string
+      description: ISO 4217 alphabetic currency code of the store's base currency.
+      pattern: '^[A-Z]{3}$'
+      example: USD
+
+    CountryCode:
+      type: string
+      description: ISO 3166-1 alpha-2 country code.
+      pattern: '^[A-Z]{2}$'
+      example: US
+
+    AddressInput:
+      type: object
+      description: >-
+        New shipping address (CHK-EXT-01). Validated locally by format checks
+        only (FR-4.3); no external validation (§5.7). Text fields are trimmed
+        before their lengths are checked; a required field that is empty or
+        only whitespace counts as missing. Fields not listed are rejected
+        (400).
+      required: [line1, city, region, postalCode, country]
+      additionalProperties: false
+      properties:
+        line1:
+          type: string
+          minLength: 1
+          maxLength: 200
+        line2:
+          type: string
+          nullable: true
+          minLength: 0
+          maxLength: 200
+        city:
+          type: string
+          minLength: 1
+          maxLength: 100
+        region:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: State or province.
+        postalCode:
+          type: string
+          minLength: 1
+          maxLength: 20
+          description: >-
+            Format validated per country (§5.1, CHK-EXT-01): US
+            ^\d{5}(-\d{4})?$; CA ^[A-Z]\d[A-Z] ?\d[A-Z]\d$ and GB
+            ^[A-Z]{1,2}\d[A-Z\d]? ?\d[A-Z]{2}$ (case-insensitive); any other
+            country ^[A-Za-z0-9][A-Za-z0-9 -]{1,9}$.
+        country:
+          $ref: '#/components/schemas/CountryCode'
+
+    ShippingAddress:
+      type: object
+      description: >-
+        Shipping address as held in the checkout session or, for an order, the
+        immutable snapshot from order_shipping_addresses (§5.2).
+      required: [line1, line2, city, region, postalCode, country]
+      properties:
+        line1:
+          type: string
+          minLength: 1
+          maxLength: 200
+        line2:
+          type: string
+          nullable: true
+          maxLength: 200
+        city:
+          type: string
+          minLength: 1
+          maxLength: 100
+        region:
+          type: string
+          minLength: 1
+          maxLength: 100
+        postalCode:
+          type: string
+          minLength: 1
+        country:
+          $ref: '#/components/schemas/CountryCode'
+
+    SubmitAddressRequest:
+      type: object
+      description: >-
+        Exactly one of savedAddressId (registered users only) or address.
+        contactEmail is required for a guest and ignored (not validated) when
+        authenticated (the credential-dependent rules cannot be expressed in
+        the schema and are enforced with 400 VALIDATION_ERROR). Any other
+        field is rejected with 400.
+      additionalProperties: false
+      properties:
+        savedAddressId:
+          type: string
+          format: uuid
+          description: Saved address of the authenticated user (resolved via AUTH-INT-01). Registered users only.
+        address:
+          $ref: '#/components/schemas/AddressInput'
+        contactEmail:
+          type: string
+          format: email
+          maxLength: 254
+          description: >-
+            RFC 5322 address. Required for a guest; ignored (not validated)
+            when authenticated, where the token's email claim is used.
+      oneOf:
+        - required: [savedAddressId]
+        - required: [address]
+
+    CheckoutStep:
+      type: string
+      description: Checkout session step (Table 6-1, §4.2).
+      enum: [ADDRESS_COMPLETE, PAYMENT_COMPLETE, REVIEWED, CONFIRMED, EXPIRED]
+
+    NextStep:
+      type: string
+      description: The step the client should present next (Table 6-1).
+      enum: [PAYMENT, REVIEW, CONFIRM]
+
+    PaymentMethodCode:
+      type: string
+      description: >-
+        A payment method value returned by CHK-EXT-02 (configuration-driven via
+        PAYMENT_METHODS_ENABLED), e.g. CARD or DIGITAL_WALLET.
+      example: CARD
+
+    PaymentMethodDisplay:
+      type: object
+      description: >-
+        Masked payment description (Table 6-1). Never contains a card number,
+        CVV, expiry date or the payment token. brand and last4 are nullable per
+        Table 6-5 (card_brand, card_last4).
+      required: [method, brand, last4]
+      properties:
+        method:
+          $ref: '#/components/schemas/PaymentMethodCode'
+        brand:
+          type: string
+          nullable: true
+          example: VISA
+        last4:
+          type: string
+          nullable: true
+          pattern: '^\d{4}$'
+          example: "4242"
+
+    PaymentStatus:
+      type: string
+      description: >-
+        Payment status (Table 6-5). AUTHORIZED at confirmation; VOIDED on
+        transition to CANCELLED. No capture in this release.
+      enum: [AUTHORIZED, VOIDED]
+
+    OrderPayment:
+      allOf:
+        - $ref: '#/components/schemas/PaymentMethodDisplay'
+        - type: object
+          required: [status]
+          properties:
+            status:
+              $ref: '#/components/schemas/PaymentStatus'
+
+    PaymentMethodOption:
+      type: object
+      required: [method, displayName, tokenization]
+      properties:
+        method:
+          $ref: '#/components/schemas/PaymentMethodCode'
+        displayName:
+          type: string
+          example: Credit or debit card
+        tokenization:
+          type: string
+          description: Payment Gateway client-side SDK flow used to obtain the payment token.
+          example: GATEWAY_CLIENT_SDK
+
+    PaymentMethodsResponse:
+      type: object
+      required: [paymentMethods]
+      properties:
+        paymentMethods:
+          type: array
+          items:
+            $ref: '#/components/schemas/PaymentMethodOption'
+
+    SelectPaymentMethodRequest:
+      type: object
+      description: >-
+        Payment selection. Only the opaque gateway token is accepted; a body
+        containing any other field, including raw card fields (e.g.
+        cardNumber, pan, cvv), is rejected with 400 VALIDATION_ERROR and never
+        logged (§9.2).
+      required: [method, paymentToken]
+      additionalProperties: false
+      properties:
+        method:
+          $ref: '#/components/schemas/PaymentMethodCode'
+        paymentToken:
+          type: string
+          minLength: 1
+          description: Opaque single-use token from the Payment Gateway client-side SDK.
+
+    AddressStepResponse:
+      type: object
+      description: Checkout session representation after step 1 (Table 6-1).
+      required: [checkoutId, step, nextStep, shippingAddress, contactEmail, expiresAt]
+      properties:
+        checkoutId:
+          type: string
+          format: uuid
+          description: Checkout session identifier; informational only.
+        step:
+          allOf:
+            - $ref: '#/components/schemas/CheckoutStep'
+          example: ADDRESS_COMPLETE
+        nextStep:
+          allOf:
+            - $ref: '#/components/schemas/NextStep'
+          example: PAYMENT
+        shippingAddress:
+          $ref: '#/components/schemas/ShippingAddress'
+        contactEmail:
+          type: string
+          format: email
+          description: Guest notification address; for a registered user, the account email.
+        expiresAt:
+          type: string
+          format: date-time
+          description: Time after which the session returns 410 CHECKOUT_SESSION_EXPIRED.
+
+    PaymentStepResponse:
+      type: object
+      description: Checkout session representation after step 2 (Table 6-1).
+      required: [checkoutId, step, nextStep, paymentMethod, expiresAt]
+      properties:
+        checkoutId:
+          type: string
+          format: uuid
+        step:
+          allOf:
+            - $ref: '#/components/schemas/CheckoutStep'
+          example: PAYMENT_COMPLETE
+        nextStep:
+          allOf:
+            - $ref: '#/components/schemas/NextStep'
+          example: REVIEW
+        paymentMethod:
+          $ref: '#/components/schemas/PaymentMethodDisplay'
+        expiresAt:
+          type: string
+          format: date-time
+
+    OrderItem:
+      type: object
+      description: Order or summary line (Table 6-2); lineTotal = quantity x unitPrice, half-up to 2 dp (Table 6-7).
+      required: [productId, name, quantity, unitPrice, lineTotal]
+      properties:
+        productId:
+          type: string
+          format: uuid
+        name:
+          type: string
+          description: >-
+            Product name captured from the cart line
+            (cart_items.product_name_snapshot; order_items.product_name once
+            ordered, immutable).
+        quantity:
+          type: integer
+          minimum: 1
+        unitPrice:
+          $ref: '#/components/schemas/Money'
+        lineTotal:
+          $ref: '#/components/schemas/Money'
+
+    MonetaryTotals:
+      type: object
+      description: Monetary totals (Table 6-7). total = subtotal + tax + shippingFee.
+      required: [subtotal, tax, shippingFee, total, currency]
+      properties:
+        subtotal:
+          $ref: '#/components/schemas/Money'
+        tax:
+          $ref: '#/components/schemas/Money'
+        shippingFee:
+          $ref: '#/components/schemas/Money'
+        total:
+          $ref: '#/components/schemas/Money'
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+
+    OrderSummaryResponse:
+      description: Order summary for review (CHK-EXT-04, Table 6-1).
+      allOf:
+        - type: object
+          required: [checkoutId, step, summaryVersion, items, shippingAddress, paymentMethod, expiresAt]
+          properties:
+            checkoutId:
+              type: string
+              format: uuid
+            step:
+              allOf:
+                - $ref: '#/components/schemas/CheckoutStep'
+              example: REVIEWED
+            summaryVersion:
+              type: string
+              description: Opaque fingerprint of everything shown; must be echoed to CHK-EXT-05.
+              example: sv_7f3a9c2e
+            items:
+              type: array
+              minItems: 1
+              items:
+                $ref: '#/components/schemas/OrderItem'
+            shippingAddress:
+              $ref: '#/components/schemas/ShippingAddress'
+            paymentMethod:
+              $ref: '#/components/schemas/PaymentMethodDisplay'
+            expiresAt:
+              type: string
+              format: date-time
+        - $ref: '#/components/schemas/MonetaryTotals'
+
+    ConfirmOrderRequest:
+      type: object
+      required: [summaryVersion]
+      additionalProperties: false
+      properties:
+        summaryVersion:
+          type: string
+          minLength: 1
+          description: Value returned by the most recent CHK-EXT-04.
+
+    OrderStatus:
+      type: string
+      description: >-
+        Order lifecycle status (Table 6-6), transmitted in upper case.
+        Permitted transitions: PLACED -> PROCESSING | CANCELLED; PROCESSING ->
+        SHIPPED | CANCELLED; SHIPPED -> DELIVERED; DELIVERED and CANCELLED are
+        terminal. Entering CANCELLED voids the authorization and restores
+        inventory.
+      enum: [PLACED, PROCESSING, SHIPPED, DELIVERED, CANCELLED]
+
+    OrderBase:
+      description: Order representation common fields (Table 6-2).
+      allOf:
+        - type: object
+          required: [orderId, status, createdAt, items, shippingAddress, payment]
+          properties:
+            orderId:
+              type: string
+              format: uuid
+              description: Unique order identifier (FR-4.11).
+            status:
+              $ref: '#/components/schemas/OrderStatus'
+            createdAt:
+              type: string
+              format: date-time
+              description: Commit time of the confirmation transaction.
+            items:
+              type: array
+              minItems: 1
+              items:
+                $ref: '#/components/schemas/OrderItem'
+            shippingAddress:
+              $ref: '#/components/schemas/ShippingAddress'
+            payment:
+              $ref: '#/components/schemas/OrderPayment'
+        - $ref: '#/components/schemas/MonetaryTotals'
+
+    AccountCreationOffer:
+      type: object
+      nullable: true
+      description: Guest checkout only (FR-3.8); null for a registered user.
+      required: [offered, email]
+      properties:
+        offered:
+          type: boolean
+          enum: [true]
+        email:
+          type: string
+          format: email
+
+    OrderConfirmation:
+      description: Order confirmation returned by CHK-EXT-05 (Table 6-2).
+      allOf:
+        - $ref: '#/components/schemas/OrderBase'
+        - type: object
+          required: [confirmationEmailQueued, accountCreationOffer]
+          properties:
+            confirmationEmailQueued:
+              type: boolean
+              description: Only indicates that ORDER_CONFIRMATION dispatch was queued (§5.8).
+            accountCreationOffer:
+              $ref: '#/components/schemas/AccountCreationOffer'
+
+    StatusHistoryEntry:
+      type: object
+      required: [status, changedAt]
+      properties:
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        changedAt:
+          type: string
+          format: date-time
+
+    OrderDetail:
+      description: Order detail returned by CHK-EXT-07 (Table 6-2).
+      allOf:
+        - $ref: '#/components/schemas/OrderBase'
+        - type: object
+          required: [statusHistory]
+          properties:
+            statusHistory:
+              type: array
+              items:
+                $ref: '#/components/schemas/StatusHistoryEntry'
+
+    OrderListEntry:
+      type: object
+      description: Order summary subset returned by CHK-EXT-06 (Table 6-2).
+      required: [orderId, status, total, currency, itemCount, createdAt]
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        total:
+          $ref: '#/components/schemas/Money'
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        itemCount:
+          type: integer
+          minimum: 1
+          description: Total quantity across the order's lines.
+        createdAt:
+          type: string
+          format: date-time
+
+    OrderListResponse:
+      type: object
+      required: [orders, page, pageSize, totalItems, totalPages]
+      properties:
+        orders:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderListEntry'
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 50
+        totalItems:
+          type: integer
+          minimum: 0
+        totalPages:
+          type: integer
+          minimum: 0
+
+    OrderStatusResponse:
+      type: object
+      required: [orderId, status, statusUpdatedAt]
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        statusUpdatedAt:
+          type: string
+          format: date-time
+
+    StatusTransitionRequest:
+      type: object
+      required: [newStatus]
+      additionalProperties: false
+      properties:
+        newStatus:
+          type: string
+          description: >-
+            Target status. Only these four values are accepted; any other value
+            (including PLACED) returns 400 VALIDATION_ERROR, and a disallowed
+            transition returns 409 INVALID_STATUS_TRANSITION.
+          enum: [PROCESSING, SHIPPED, DELIVERED, CANCELLED]
+        reason:
+          type: string
+          nullable: true
+          minLength: 0
+          maxLength: 500
+          description: Recorded in order_status_history; null is treated as absent.
+
+    StatusTransitionResponse:
+      type: object
+      description: CHK-INT-01 success body (ICD §5.9).
+      required: [orderId, status, previousStatus, updatedAt]
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        previousStatus:
+          $ref: '#/components/schemas/OrderStatus'
+        updatedAt:
+          type: string
+          format: date-time
+          description: New value of orders.updated_at.

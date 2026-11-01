@@ -3,6 +3,9 @@ import type { Request, Response } from 'express';
 
 import type { Db } from './db.ts';
 
+// Liveness/readiness endpoints shared by every service. No SRS functional
+// requirement (supports availability, SRS §3.6.2, docs/srs.md).
+
 /**
  * The health endpoints every service exposes. Mount at the app root.
  *

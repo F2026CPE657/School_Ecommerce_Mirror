@@ -1,27 +1,66 @@
+import cors from 'cors';
 import express from 'express';
-import type { Express, Request, Response } from 'express';
+import type { Express, NextFunction, Request, Response } from 'express';
 
-import { createHealthRouter, errorHandler, notFoundHandler } from '@ecommerce/shared';
-import type { Db, User } from '@ecommerce/shared';
+import { CART_SESSION_TOKEN_HEADER, errorHandler, notFoundHandler } from '@ecommerce/shared';
 
+import { DEFAULT_RATE_LIMIT } from './config.ts';
+import type { RateLimitConfig } from './config.ts';
+import { PROXY_TIMEOUT_MS, proxy, resolveRoute } from './proxy.ts';
+import { rateLimiter } from './rate-limit.ts';
 import { checkHealth } from './services.ts';
 import type { Service } from './services.ts';
+
+// API Gateway app (SDD §4.5.1): the single public entry point (SRS §3.1.1).
+// Routes client requests to the four domain services (never /internal/*),
+// rate-limits them per source IP, sets the CORS policy, and reports its own
+// and every service's health (availability monitoring, SRS §3.6.2). No SRS
+// functional requirement of its own. TLS is terminated by the server it runs
+// in (server.ts).
 
 export interface GatewayOptions {
   /** The services the gateway fronts (see servicesFromEnv). */
   services?: Service[];
   /** Injected so tests can stub the downstream services. */
   fetch?: typeof fetch;
+  /** Per-IP limit on routed requests (RATE_LIMIT_MAX / RATE_LIMIT_WINDOW_MS). */
+  rateLimit?: RateLimitConfig;
+  /** Injected so tests can move the rate-limit clock. */
+  now?: () => number;
+  /** Downstream request timeout. */
+  proxyTimeoutMs?: number;
 }
 
-/**
- * Builds the Express app. The database and downstream services are injected
- * so tests can supply stubs.
- */
-export function createApp(db: Db, { services = [], fetch: fetchFn = fetch }: GatewayOptions = {}): Express {
-  const app = express();
+/** Largest request body forwarded; bigger ones get 400 VALIDATION_ERROR. */
+export const MAX_BODY_BYTES = '1mb';
 
-  app.use(createHealthRouter(db));
+/**
+ * Builds the Express app. Downstream services, fetch, and the clock are
+ * injected so tests can supply stubs. The gateway uses no database.
+ */
+export function createApp({
+  services = [],
+  fetch: fetchFn = fetch,
+  rateLimit = DEFAULT_RATE_LIMIT,
+  now,
+  proxyTimeoutMs = PROXY_TIMEOUT_MS,
+}: GatewayOptions = {}): Express {
+  const app = express();
+  app.disable('x-powered-by');
+
+  // CORS for the web client: any origin (clients authenticate with bearer
+  // tokens, not cookies); the guest cart token header is readable by scripts
+  // (D26, Cart ICD §4). Preflight OPTIONS requests are answered here.
+  app.use(cors({ exposedHeaders: [CART_SESSION_TOKEN_HEADER] }));
+
+  // The gateway's own liveness and readiness: they describe only this process.
+  // /ready has nothing to check -- the gateway has no database (SDD §2.3).
+  app.get('/health', (_req: Request, res: Response) => {
+    res.type('text/plain').send('ok');
+  });
+  app.get('/ready', (_req: Request, res: Response) => {
+    res.type('text/plain').send('up');
+  });
 
   // Every downstream service's liveness and readiness, checked in parallel.
   // 200 if all are live and ready, 503 if any aren't; the body always lists
@@ -33,11 +72,22 @@ export function createApp(db: Db, { services = [], fetch: fetchFn = fetch }: Gat
     res.status(ok ? 200 : 503).json({ status: ok ? 'ok' : 'degraded', services: results });
   });
 
-  app.get('/users', async (_req: Request, res: Response) => {
-    const { rows } = await db.query(
-      'SELECT id, email, username, created_at, updated_at FROM users ORDER BY id',
-    );
-    res.json(rows as User[]);
+  // Public routes (proxy.ts ROUTES): rate limit, read the raw body, forward.
+  // Anything else -- including /internal/* -- falls through to the 404.
+  const routed = express.Router();
+  routed.use(
+    rateLimiter({ ...rateLimit, now }),
+    express.raw({ type: () => true, limit: MAX_BODY_BYTES }),
+    proxy(fetchFn, proxyTimeoutMs),
+  );
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const route = resolveRoute(req.originalUrl, services);
+    if (!route) {
+      next();
+      return;
+    }
+    res.locals.route = route;
+    routed(req, res, next);
   });
 
   app.use(notFoundHandler);

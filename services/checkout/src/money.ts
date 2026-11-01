@@ -1,6 +1,8 @@
-// Monetary computation rules (ICD v1.2 Table 6-7), in integer cents so there
+// Monetary computation rules (Checkout ICD v1.2 Table 6-7), in integer cents so there
 // is no floating-point rounding. §5.1.1: amounts cross the API as decimal
 // strings with two fractional digits in the store's base currency.
+// Implements SRS v1.2 (docs/srs.md) FR-4.9 (prices, taxes, shipping costs,
+// and final total in the order summary).
 
 /** "15.78" -> 1578. */
 export function toCents(amount: string): number {

@@ -1,0 +1,1067 @@
+openapi: 3.0.3
+info:
+  title: FreshCart Cart Service API
+  version: "1.2.0"
+  description: >
+    REST interface for the FreshCart Cart Service: cart retrieval, adding an
+    item, adjusting an item's quantity, and removing an item, for guest and
+    registered users, including the guest-cart merge at login; plus the
+    internal acting-cart route used by the Checkout/Order Service.
+
+
+    Generated from the FreshCart Cart Service Interface Control Document (ICD),
+    Version 1.2 (docs/icd/cart-service.md), which remains the source of truth
+    for interface behavior, error semantics, and traceability to the FreshCart
+    SRS v1.2, SDD v1.2, and STP v1.1 (ICD v1.2 as amended 2026-10-26). Where
+    this document and the ICD differ, the ICD governs.
+
+
+    **Cart identification (ICD §4).** Every /cart endpoint resolves the acting
+    cart. Credentials are optional: a request may carry none, an
+    `Authorization: Bearer <accessToken>` (registered customer, cart persisted
+    against the token's `sub` claim), an `X-Cart-Session-Token` header (guest),
+    or both. A supplied access token that is invalid or expired is rejected
+    with 401 UNAUTHORIZED (single code for every access-token failure, SDD
+    §5.4). If a guest request carries no session token, or one that is
+    unrecognized, lapsed, or names a cart that is no longer ACTIVE, the Cart
+    Service creates a new guest cart and returns its newly issued token in the
+    `X-Cart-Session-Token` response header (same name as the request header;
+    exposed to browsers via Access-Control-Expose-Headers at the Gateway,
+    whose CORS policy allows any origin). The client must persist and resend
+    it. GET /cart, PATCH and DELETE /cart/items/{itemId} create the cart when
+    they resolve it, so the header can accompany an error response of those
+    operations; POST /cart/items creates it only together with its first line
+    item, so a rejected add creates no cart and issues no token. A guest cart
+    persists until it has not been used for GUEST_CART_TTL_SECONDS (default
+    86,400 s): every request that resolves it (any /cart operation or
+    CART-INT-01) resets its expires_at to GUEST_CART_TTL_SECONDS from now
+    (sliding window), and a lapsed cart is marked EXPIRED when its token is
+    next presented. A request carrying both credentials is treated as
+    authenticated; if the session token resolves an ACTIVE guest cart, that
+    cart is first merged into the user's cart (ICD §4.1) and the triggering
+    response carries a `merge` object.
+
+
+    **Guest-cart merge (ICD §4.1).** Quantities of a product in both carts are
+    added and capped at its current inventoryCount (PCAT-INT-01); a guest-only
+    line is carried over with its quantity capped. When the cap is 0 (inventory
+    now 0, or the product is no longer in the catalog) the user's line for that
+    product is removed, or the guest-only line is not added. Every product
+    whose quantity was reduced, removed, or not carried over is listed in
+    `merge.adjustedProductIds` (guest line order). The guest cart becomes
+    MERGED. On GET /cart, PATCH, DELETE and CART-INT-01 the merge commits
+    before the rest of the request, so it stands even if the request then
+    fails; on POST /cart/items it runs inside the add's transaction, so a
+    rejected add also undoes that request's merge, which is then retried on
+    the next request carrying both credentials.
+
+
+    **Internal endpoints.** Paths under /internal are service-to-service
+    interfaces that are not reachable through the API Gateway (the Gateway never
+    routes /internal/*); they are reachable only on the internal container
+    network and require the shared `X-Internal-Key` header plus the customer's
+    forwarded credential (ICD §5.4, §9.4). The Cart Service's own call to
+    PCAT-INT-01 sends the X-Internal-Key header only (ICD §5.3).
+
+
+    **Not modelled as HTTP operations.** CART-INT-02 (clearing the cart inside
+    the Checkout/Order Service's order-placement transaction) is a direct
+    cross-schema database write with no HTTP route (ICD §5.4); it sets
+    carts.status to CONVERTED and deletes the cart's line items, and its guard
+    failure surfaces to Checkout clients as 409 CART_ALREADY_CONVERTED from the
+    Checkout/Order Service. PCAT-INT-01 (GET /internal/products/{productId}) is
+    consumed by the Cart Service, not provided by it, and is specified in the
+    Product Search Service ICD/OpenAPI document (ICD §5.3).
+
+
+    **Codes common to all endpoints (ICD §7).** 500 INTERNAL_ERROR and
+    503 SERVICE_UNAVAILABLE (database unreachable; no change made; retryable)
+    apply to every endpoint, and 429 RATE_LIMITED applies to every public
+    endpoint routed through the API Gateway; they are listed on each
+    operation accordingly. The Gateway's rate limit is one fixed-window budget
+    per source IP shared across all routed public endpoints of all services
+    (RATE_LIMIT_MAX, default 100, per RATE_LIMIT_WINDOW_MS, default 60,000 ms);
+    internal endpoints never return 429. A request body that is not valid
+    JSON gets 400 VALIDATION_ERROR. Error `details` is always present (`{}`
+    when there is nothing to add).
+  contact:
+    name: FreshCart QA / Architecture Team
+externalDocs:
+  description: FreshCart Cart Service ICD v1.2 (source of truth)
+  url: "../icd/cart-service.md"
+
+servers:
+  - url: http://localhost:8080
+    description: >
+      API Gateway, the public entry point, in the integration environment (SDD
+      §2.3). Serves HTTPS (TLS 1.2+) only when TLS_CERT_PATH and TLS_KEY_PATH
+      are set (a self-signed development certificate comes from
+      `npm run certs:generate`), and plain HTTP otherwise (development only);
+      production deployments terminate TLS 1.2+ at the Gateway. Routes /cart
+      and /cart/* to the Cart Service (ICD §5.1, SDD §4.5.1); answers
+      /internal/* with 404 RESOURCE_NOT_FOUND.
+  - url: http://localhost:3003
+    description: >
+      Cart Service reached directly on its own development port (SDD §2.3
+      assigns domain services ports 3001-3004; Cart is 3003). Plain HTTP;
+      development and testing only.
+
+tags:
+  - name: Cart
+    description: Client-facing cart interfaces (ICD §5.1), reached through the API Gateway.
+  - name: Internal
+    description: Service-to-service interfaces (ICD §5.4), not reachable through the API Gateway.
+
+paths:
+  /cart:
+    get:
+      tags: [Cart]
+      operationId: getCart
+      summary: Retrieve Current Cart
+      description: >
+        Returns the full contents and computed total of the acting cart,
+        resolved per ICD §4 (CART-EXT-01). If no cart yet exists for the
+        resolved identity, an empty cart is created (and, for a guest, a new
+        session token is issued in the X-Cart-Session-Token response header)
+        rather than returning an error. If the request carries both a valid
+        access token and a session token resolving an ACTIVE guest cart, the
+        guest cart is merged first (ICD §4.1) and the response carries
+        `merge`. Totals are computed from cached price snapshots, without
+        re-querying the Product Search Service (ICD §8). This endpoint never
+        returns CART_NOT_FOUND.
+      x-interface-id: CART-EXT-01
+      x-traces-to: [FR-3.4, FR-3.5, FR-3.6, FR-3.12, TC-CART-007, TC-CART-008, TC-CART-009, TC-CART-010, TC-CART-011, TC-CART-012]
+      security:
+        - bearerAuth: []
+        - cartSessionToken: []
+        - bearerAuth: []
+          cartSessionToken: []
+        - {}
+      responses:
+        '200':
+          description: >
+            The acting cart (possibly newly created and empty, or the result of
+            a guest-cart merge).
+          headers:
+            X-Cart-Session-Token:
+              $ref: '#/components/headers/X-Cart-Session-Token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cart'
+              examples:
+                cart:
+                  summary: Existing cart
+                  value:
+                    cartId: 3f1c2a9e-7b4d-4c1e-9a2f-5d6e7f8a9b0c
+                    status: ACTIVE
+                    items:
+                      - id: 9b2e4c6a-1d3f-4a5b-8c7d-0e1f2a3b4c5d
+                        productId: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                        name: Organic Bananas (1 lb)
+                        quantity: 2
+                        unitPriceSnapshot: "4.99"
+                        lineTotal: "9.98"
+                    subtotal: "9.98"
+                    itemCount: 2
+                merged:
+                  summary: Response that triggered a guest-cart merge (§4.1)
+                  value:
+                    cartId: 3f1c2a9e-7b4d-4c1e-9a2f-5d6e7f8a9b0c
+                    status: ACTIVE
+                    items:
+                      - id: 9b2e4c6a-1d3f-4a5b-8c7d-0e1f2a3b4c5d
+                        productId: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                        name: Organic Bananas (1 lb)
+                        quantity: 5
+                        unitPriceSnapshot: "4.99"
+                        lineTotal: "24.95"
+                    subtotal: "24.95"
+                    itemCount: 5
+                    merge:
+                      merged: true
+                      adjustedProductIds: [1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d]
+                newGuestCart:
+                  summary: First-ever guest request (new token in response header)
+                  value:
+                    cartId: 7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f
+                    status: ACTIVE
+                    items: []
+                    subtotal: "0.00"
+                    itemCount: 0
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/MergeDependencyUnavailable'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /cart/items:
+    post:
+      tags: [Cart]
+      operationId: addCartItem
+      summary: Add Item to Cart
+      description: >
+        Adds a product, in the given quantity, to the acting cart (CART-EXT-02,
+        FR-3.1). The Cart Service first calls PCAT-INT-01 on the Product Search
+        Service to validate the product and obtain its current name, price, and
+        inventory; name and price are persisted as immutable snapshots on the
+        cart item. If the product is already in the cart, its quantity is
+        incremented rather than a duplicate line being created (unique
+        (cart_id, product_id)). The acting cart is resolved per ICD §4,
+        including a guest-cart merge (§4.1) when it applies; a guest request
+        with no or an unrecognized session token gets a new cart and token,
+        created in the same transaction as the line, so a rejected add leaves
+        no cart behind and issues no token. A required merge runs inside the
+        same transaction, before the line is written, so the add sees the
+        merged quantities and a rejected add rolls the merge back (it is
+        retried on the next request). The product is validated through
+        PCAT-INT-01 before anything is written.
+        The response is the full, updated Cart representation (ICD Table 6-1),
+        so updated line-item and cart-total pricing reach the client in the
+        same response (FR-3.4).
+      x-interface-id: CART-EXT-02
+      x-traces-to: [FR-3.1, FR-3.4, TC-CART-001, TC-CART-002, TC-CART-003, TC-CART-007]
+      security:
+        - bearerAuth: []
+        - cartSessionToken: []
+        - bearerAuth: []
+          cartSessionToken: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddCartItemRequest'
+            example:
+              productId: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+              quantity: 2
+      responses:
+        '201':
+          description: Item added (or its quantity incremented, if the product was already in the cart).
+          headers:
+            X-Cart-Session-Token:
+              $ref: '#/components/headers/X-Cart-Session-Token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cart'
+              example:
+                cartId: 3f1c2a9e-7b4d-4c1e-9a2f-5d6e7f8a9b0c
+                status: ACTIVE
+                items:
+                  - id: 9b2e4c6a-1d3f-4a5b-8c7d-0e1f2a3b4c5d
+                    productId: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                    name: Organic Bananas (1 lb)
+                    quantity: 2
+                    unitPriceSnapshot: "4.99"
+                    lineTotal: "9.98"
+                subtotal: "9.98"
+                itemCount: 2
+        '400':
+          description: >
+            VALIDATION_ERROR: productId is missing or not a well-formed UUID,
+            or quantity is missing or not an integer of at least 1
+            (details.field names the field; productId is checked first); or
+            the request body is not valid JSON.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                quantity:
+                  summary: Invalid quantity
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: quantity must be an integer of at least 1
+                      details:
+                        field: quantity
+                productId:
+                  summary: Invalid productId
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: productId must be a UUID
+                      details:
+                        field: productId
+                malformedJson:
+                  $ref: '#/components/examples/MalformedJson'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: >
+            PRODUCT_NOT_FOUND: the Product Search Service (PCAT-INT-01) reports
+            that no product exists with the given productId (ICD §5.3).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: PRODUCT_NOT_FOUND
+                  message: No such product
+                  details:
+                    productId: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+        '409':
+          description: >
+            INSUFFICIENT_INVENTORY: the requested quantity, or the quantity
+            already in the cart (after any guest-cart merge, ICD §4.1) plus the
+            requested quantity, exceeds the product's currently available
+            inventory; details.available is the product's inventoryCount. No
+            change is made, and a merge performed by this request is rolled
+            back (it is retried on the next request).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INSUFFICIENT_INVENTORY
+                  message: Not enough of this product in stock
+                  details:
+                    available: 40
+        '502':
+          description: >
+            DEPENDENCY_UNAVAILABLE: the Product Search Service could not be
+            reached to validate the product and price, so the add is rejected
+            rather than proceeding without a validated price (NFR §3.6.1); no
+            cart_items row is written and no cart or token is created. Also
+            returned when a required guest-cart merge (ICD §4.1) could not
+            reach the Product Search Service, in which case neither cart was
+            changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: DEPENDENCY_UNAVAILABLE
+                  message: The Product Search Service is unavailable
+                  details: {}
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /cart/items/{itemId}:
+    parameters:
+      - name: itemId
+        in: path
+        required: true
+        description: >
+          Cart item identifier (UUID v4), as returned in `items[].id`. A
+          malformed value is not rejected with 400; it is treated as an
+          unknown item and yields the uniform 403 FORBIDDEN (ICD §9.2, §9.3,
+          Table 7-1).
+        schema:
+          type: string
+    patch:
+      tags: [Cart]
+      operationId: updateCartItemQuantity
+      summary: Adjust Item Quantity
+      description: >
+        Sets the quantity of an existing item in the acting cart, subject to
+        available inventory (CART-EXT-03, FR-3.3). The Cart Service re-invokes
+        PCAT-INT-01 to confirm the requested quantity does not exceed current
+        inventory. The item's unitPriceSnapshot is not refreshed; only its
+        quantity changes. A quantity of 0 is rejected; use DELETE to remove an
+        item. The acting cart is resolved per ICD §4, including a guest-cart
+        merge (§4.1) when it applies, before the itemId is looked up; the
+        cart (and a guest's new token) is therefore created, and a merge
+        committed, even if the request then fails with 403, 404, 409, or 502.
+        The response is the full, updated Cart representation (ICD Table 6-1).
+      x-interface-id: CART-EXT-03
+      x-traces-to: [FR-3.3, FR-3.4, TC-CART-005, TC-CART-006, TC-CART-007]
+      security:
+        - bearerAuth: []
+        - cartSessionToken: []
+        - bearerAuth: []
+          cartSessionToken: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCartItemRequest'
+            example:
+              quantity: 3
+      responses:
+        '200':
+          description: Quantity updated; the full, updated cart.
+          headers:
+            X-Cart-Session-Token:
+              $ref: '#/components/headers/X-Cart-Session-Token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cart'
+              example:
+                cartId: 3f1c2a9e-7b4d-4c1e-9a2f-5d6e7f8a9b0c
+                status: ACTIVE
+                items:
+                  - id: 9b2e4c6a-1d3f-4a5b-8c7d-0e1f2a3b4c5d
+                    productId: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                    name: Organic Bananas (1 lb)
+                    quantity: 3
+                    unitPriceSnapshot: "4.99"
+                    lineTotal: "14.97"
+                subtotal: "14.97"
+                itemCount: 3
+        '400':
+          description: >
+            VALIDATION_ERROR: quantity is missing, zero, negative, or
+            non-integer; or the request body is not valid JSON. Checked before
+            the cart is resolved, so nothing is created or merged.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                quantity:
+                  summary: Invalid quantity
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: quantity must be an integer of at least 1
+                      details:
+                        field: quantity
+                malformedJson:
+                  $ref: '#/components/examples/MalformedJson'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ItemForbidden'
+        '404':
+          description: >
+            PRODUCT_NOT_FOUND: PCAT-INT-01 reports that the item's product no
+            longer exists in the catalog (ICD §5.3); the quantity is not
+            changed.
+          headers:
+            X-Cart-Session-Token:
+              $ref: '#/components/headers/X-Cart-Session-Token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: PRODUCT_NOT_FOUND
+                  message: This product is no longer in the catalog
+                  details:
+                    productId: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+        '409':
+          description: >
+            INSUFFICIENT_INVENTORY: the requested quantity exceeds the product's
+            currently available inventory; details.available is the product's
+            inventoryCount. The quantity is not changed.
+          headers:
+            X-Cart-Session-Token:
+              $ref: '#/components/headers/X-Cart-Session-Token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INSUFFICIENT_INVENTORY
+                  message: Not enough of this product in stock
+                  details:
+                    available: 40
+        '502':
+          description: >
+            DEPENDENCY_UNAVAILABLE: the Product Search Service could not be
+            reached to validate current inventory; the quantity is not changed.
+            Also returned when a required guest-cart merge (ICD §4.1) could not
+            reach the Product Search Service, in which case neither cart was
+            changed.
+          headers:
+            X-Cart-Session-Token:
+              $ref: '#/components/headers/X-Cart-Session-Token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: DEPENDENCY_UNAVAILABLE
+                  message: The Product Search Service is unavailable
+                  details: {}
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [Cart]
+      operationId: removeCartItem
+      summary: Remove Item from Cart
+      description: >
+        Removes a product entirely from the acting cart, regardless of its
+        quantity (CART-EXT-04, FR-3.2). The acting cart is resolved per ICD §4,
+        including a guest-cart merge (§4.1) when it applies, before the itemId
+        is looked up (so the cart, a guest's new token, and a merge stand even
+        on a 403). The Product Search Service is called only for a merge. The
+        response is the full, updated Cart representation (ICD Table 6-1).
+      x-interface-id: CART-EXT-04
+      x-traces-to: [FR-3.2, FR-3.4, TC-CART-004, TC-CART-005, TC-CART-007]
+      security:
+        - bearerAuth: []
+        - cartSessionToken: []
+        - bearerAuth: []
+          cartSessionToken: []
+        - {}
+      responses:
+        '200':
+          description: Item removed; the full, updated cart without the removed line.
+          headers:
+            X-Cart-Session-Token:
+              $ref: '#/components/headers/X-Cart-Session-Token'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cart'
+              example:
+                cartId: 3f1c2a9e-7b4d-4c1e-9a2f-5d6e7f8a9b0c
+                status: ACTIVE
+                items: []
+                subtotal: "0.00"
+                itemCount: 0
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ItemForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/MergeDependencyUnavailable'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /internal/carts/current:
+    servers:
+      - url: http://localhost:3003
+        description: >
+          Cart Service directly (development port, SDD §2.3); in deployed
+          environments, the Cart Service on the internal container network.
+          Not routed by the API Gateway.
+    get:
+      tags: [Internal]
+      operationId: getCurrentCartInternal
+      summary: Resolve and Retrieve the Acting Cart (Service-to-Service)
+      description: >
+        Called by the Checkout/Order Service before payment authorization,
+        outside any database transaction (CART-INT-01; SDD §3.4 step 1). Not
+        exposed through the API Gateway; reachable only over the internal
+        container network. Requires the shared X-Internal-Key header and the
+        customer's forwarded credential (bearer access token and/or
+        X-Cart-Session-Token), which the Cart Service verifies exactly as on
+        the client-facing endpoints, so a caller can obtain only the cart the
+        customer's own credential resolves (§9.4). The cart is resolved as in
+        §4, including the guest-cart merge of §4.1 when both credentials are
+        forwarded (the merge creates the user's cart as its target if needed,
+        and commits before the re-check), except that a cart is otherwise
+        never created: if no ACTIVE cart is resolved (including when no
+        customer credential is forwarded), 404 CART_NOT_FOUND is returned and
+        no session token is issued. Resolving a guest cart extends its
+        expires_at. Before returning, every line's quantity is re-checked
+        against current inventory via PCAT-INT-01 (FR-3.9). Lines are oldest
+        first; an empty ACTIVE cart is 200 with `items: []`. The returned
+        cartId is recorded in Checkout's checkout session.
+      x-interface-id: CART-INT-01
+      x-traces-to: [FR-3.9, FR-3.10, FR-3.12, TC-CART-015, TC-CART-016, TC-DB-002]
+      security:
+        - internalKey: []
+          bearerAuth: []
+        - internalKey: []
+          cartSessionToken: []
+        - internalKey: []
+          bearerAuth: []
+          cartSessionToken: []
+        - internalKey: []
+      responses:
+        '200':
+          description: The resolved ACTIVE cart, with every line re-validated against current inventory.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalCart'
+              example:
+                cartId: 3f1c2a9e-7b4d-4c1e-9a2f-5d6e7f8a9b0c
+                status: ACTIVE
+                items:
+                  - id: 9b2e4c6a-1d3f-4a5b-8c7d-0e1f2a3b4c5d
+                    productId: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                    name: Organic Bananas (1 lb)
+                    quantity: 2
+                    unitPriceSnapshot: "4.99"
+                    lineTotal: "9.98"
+                subtotal: "9.98"
+        '401':
+          description: >
+            UNAUTHORIZED: the X-Internal-Key header is missing or wrong
+            (checked first, before anything else), or a forwarded access token
+            is invalid or expired (SDD §5.4).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                internalKey:
+                  summary: Missing or wrong X-Internal-Key
+                  value:
+                    error:
+                      code: UNAUTHORIZED
+                      message: A valid X-Internal-Key header is required.
+                      details: {}
+                bearer:
+                  summary: Forwarded access token invalid or expired
+                  value:
+                    error:
+                      code: UNAUTHORIZED
+                      message: A valid bearer access token is required.
+                      details: {}
+        '404':
+          description: >
+            CART_NOT_FOUND: no ACTIVE cart is resolved from the forwarded
+            credential (no credential forwarded, an unrecognized or lapsed
+            guest token, a guest cart that is CONVERTED or MERGED, or a
+            registered user with no ACTIVE cart). The Cart Service does not
+            create one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: CART_NOT_FOUND
+                  message: No active cart for this customer
+                  details: {}
+        '409':
+          description: >
+            INSUFFICIENT_INVENTORY: one or more lines exceed current inventory,
+            or their product no longer exists in the catalog (a PCAT-INT-01 404
+            is treated as zero inventory); details.productIds lists them in
+            line order (FR-3.9). A guest-cart merge performed by this request
+            has already been committed (ICD §4.1).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InsufficientInventoryErrorResponse'
+              example:
+                error:
+                  code: INSUFFICIENT_INVENTORY
+                  message: One or more items exceed available inventory
+                  details:
+                    productIds: [1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d]
+        '502':
+          description: >
+            DEPENDENCY_UNAVAILABLE: the Product Search Service could not be
+            reached to re-validate availability (or, per §4.1, to complete a
+            required guest-cart merge; neither cart was changed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: DEPENDENCY_UNAVAILABLE
+                  message: The Product Search Service is unavailable
+                  details: {}
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >
+        Registered customer's access token: a JWT signed RS256 by the Auth
+        Service and verified by the Cart Service with Auth's public key, with
+        no call back to Auth (ICD §4; SDD §4.5.2). The cart is resolved by the
+        token's `sub` claim; one is created on first use if none exists
+        (except on CART-INT-01). An invalid or expired token yields 401
+        UNAUTHORIZED (SDD §5.4).
+    cartSessionToken:
+      type: apiKey
+      in: header
+      name: X-Cart-Session-Token
+      description: >
+        Opaque, high-entropy guest cart session token (ICD §4, §9.2).
+        Possession of the token is the complete credential for reading and
+        modifying the guest cart it identifies; it is never placed in a URL.
+        Sent on requests and returned in the X-Cart-Session-Token response
+        header when a new guest cart is issued. Only its SHA-256 hash is
+        stored (carts.session_token_hash). The guest cart persists until it
+        has not been used for GUEST_CART_TTL_SECONDS (default 86,400 s): every
+        request that resolves it resets expires_at to GUEST_CART_TTL_SECONDS
+        from now (sliding window), and once expires_at has passed the token no
+        longer resolves the cart, which is marked EXPIRED when the token is
+        next presented (ICD §4, Table 6-3). An empty header counts as absent.
+    internalKey:
+      type: apiKey
+      in: header
+      name: X-Internal-Key
+      description: >
+        Shared service-to-service secret matching the INTERNAL_API_KEY
+        environment variable (ICD §5.4, §9.4; SDD §4.5.2), compared in
+        constant time. On CART-INT-01 it is sent together with the customer's
+        forwarded credential; with the key alone no cart resolves (404
+        CART_NOT_FOUND).
+
+  headers:
+    X-Cart-Session-Token:
+      description: >
+        Present only when the Cart Service has just created a new guest cart
+        because the request carried no session token, or one that is
+        unrecognized, lapsed, or names a cart that is no longer ACTIVE (ICD
+        §4). Carries the newly issued token under the same name used on
+        requests; the client must persist it and resend it in the
+        X-Cart-Session-Token request header. GET /cart, PATCH and DELETE
+        /cart/items/{itemId} create the cart when they resolve it, so the
+        header can also accompany their error responses that occur after
+        resolution; POST /cart/items returns it only with 201. Passed back by
+        the API Gateway and exposed to browsers through
+        Access-Control-Expose-Headers.
+      required: false
+      schema:
+        type: string
+
+  responses:
+    Unauthorized:
+      description: >
+        UNAUTHORIZED: an Authorization header was supplied but is not of the
+        form `Bearer <token>`, or its access token is invalid (malformed, bad
+        signature, wrong token type) or expired; a single code covers every
+        access-token failure (ICD §7, SDD §5.4). Checked before anything else,
+        so nothing is created or merged.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: UNAUTHORIZED
+              message: A valid bearer access token is required.
+              details: {}
+    ItemForbidden:
+      description: >
+        FORBIDDEN: no item with the given identifier exists in the resolved
+        cart. Returned uniformly whether the itemId is malformed, does not
+        exist, or belongs to another cart, so the response never discloses
+        whether the item exists (ICD §9.2).
+      headers:
+        X-Cart-Session-Token:
+          $ref: '#/components/headers/X-Cart-Session-Token'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: FORBIDDEN
+              message: This item does not belong to your cart
+              details: {}
+    MergeDependencyUnavailable:
+      description: >
+        DEPENDENCY_UNAVAILABLE: a guest-cart merge was required (ICD §4.1) but
+        the Product Search Service could not be reached; neither cart was
+        changed, and the merge will be attempted again on the next request.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: DEPENDENCY_UNAVAILABLE
+              message: The Product Search Service is unavailable
+              details: {}
+    RateLimited:
+      description: >
+        RATE_LIMITED: the client's source IP exceeded its request budget (API
+        Gateway control, ICD §7). One fixed-window budget per source IP is
+        shared across all routed public endpoints of all services
+        (RATE_LIMIT_MAX, default 100, per RATE_LIMIT_WINDOW_MS, default
+        60,000 ms); every routed response carries RateLimit-Limit,
+        RateLimit-Remaining, and RateLimit-Reset. Never returned by internal
+        endpoints.
+      headers:
+        Retry-After:
+          description: Seconds until the current rate-limit window resets.
+          schema:
+            type: integer
+        RateLimit-Limit:
+          description: Requests allowed per window for this source IP.
+          schema:
+            type: integer
+        RateLimit-Remaining:
+          description: Requests left in the current window (0 here).
+          schema:
+            type: integer
+        RateLimit-Reset:
+          description: Seconds until the current window resets.
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: RATE_LIMITED
+              message: Too many requests. Try again later.
+              details: {}
+    InternalError:
+      description: >
+        INTERNAL_ERROR: an unexpected server-side failure; no implementation
+        detail is disclosed (ICD §7).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: INTERNAL_ERROR
+              message: An unexpected error occurred.
+              details: {}
+    ServiceUnavailable:
+      description: >
+        SERVICE_UNAVAILABLE: the database is temporarily unreachable; the
+        request made no change and may be retried (ICD §7).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: SERVICE_UNAVAILABLE
+              message: Service temporarily unavailable.
+              details: {}
+
+  examples:
+    MalformedJson:
+      summary: Request body is not valid JSON
+      value:
+        error:
+          code: VALIDATION_ERROR
+          message: The request body could not be parsed as JSON.
+          details: {}
+
+  schemas:
+    Uuid:
+      type: string
+      format: uuid
+      description: UUID v4, string representation (ICD §5.1.1).
+      example: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+
+    Money:
+      type: string
+      description: >
+        Monetary amount as a decimal string with two fractional digits in the
+        store's base currency (ICD §5.1.1), e.g. "4.99".
+      pattern: '^\d+\.\d{2}$'
+      example: "4.99"
+
+    CartStatus:
+      type: string
+      description: >
+        ACTIVE (default); CONVERTED (cleared by the order-placement
+        transaction, CART-INT-02); MERGED (guest cart merged at login, §4.1);
+        EXPIRED (guest cart unused for GUEST_CART_TTL_SECONDS). Table 6-1,
+        Table 6-3.
+      enum: [ACTIVE, CONVERTED, MERGED, EXPIRED]
+
+    CartItem:
+      type: object
+      description: Cart item as returned within a cart (ICD Table 6-2; CART-EXT-01 to CART-EXT-04, CART-INT-01).
+      required: [id, productId, name, quantity, unitPriceSnapshot, lineTotal]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        productId:
+          allOf:
+            - $ref: '#/components/schemas/Uuid'
+          description: Logical reference to a Product Search Service product (not FK-enforced).
+        name:
+          type: string
+          description: product_name_snapshot, captured once at CART-EXT-02 time; immutable thereafter.
+          example: Organic Bananas (1 lb)
+        quantity:
+          type: integer
+          minimum: 1
+          description: Must be >= 1; a quantity of 0 is not a valid state (the item is removed instead).
+          example: 2
+        unitPriceSnapshot:
+          allOf:
+            - $ref: '#/components/schemas/Money'
+          description: Unit price captured once at CART-EXT-02 time from the Product Search Service; immutable thereafter.
+        lineTotal:
+          allOf:
+            - $ref: '#/components/schemas/Money'
+          description: quantity x unitPriceSnapshot; computed on read, not stored.
+
+    MergeResult:
+      type: object
+      description: >
+        Guest-cart merge outcome (ICD §4.1, Table 6-1). Present only on the
+        response to the request that triggered a merge; omitted otherwise.
+      required: [merged, adjustedProductIds]
+      properties:
+        merged:
+          type: boolean
+          example: true
+        adjustedProductIds:
+          type: array
+          description: >
+            Every product whose merged quantity was reduced by the inventory
+            cap, in the guest cart's line order. Includes a product whose cap
+            is 0 (inventory now 0, or reported not found by PCAT-INT-01): if it
+            was in both carts the user's line is removed; if it was only in
+            the guest cart it is not carried over. Empty when nothing was
+            reduced.
+          items:
+            $ref: '#/components/schemas/Uuid'
+
+    Cart:
+      type: object
+      description: >
+        Cart representation (ICD Table 6-1) returned by CART-EXT-01 (200),
+        CART-EXT-02 (201), CART-EXT-03 (200), and CART-EXT-04 (200).
+      required: [cartId, status, items, subtotal, itemCount]
+      properties:
+        cartId:
+          $ref: '#/components/schemas/Uuid'
+        status:
+          $ref: '#/components/schemas/CartStatus'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CartItem'
+        subtotal:
+          allOf:
+            - $ref: '#/components/schemas/Money'
+          description: Sum of all items' lineTotal values.
+        itemCount:
+          type: integer
+          minimum: 0
+          description: Sum of all items' quantity values (CART-EXT-01 to CART-EXT-04; omitted by CART-INT-01).
+        merge:
+          $ref: '#/components/schemas/MergeResult'
+
+    InternalCart:
+      type: object
+      description: Cart representation returned by CART-INT-01 (ICD Table 6-1, which omits itemCount).
+      required: [cartId, status, items, subtotal]
+      properties:
+        cartId:
+          $ref: '#/components/schemas/Uuid'
+        status:
+          $ref: '#/components/schemas/CartStatus'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CartItem'
+        subtotal:
+          allOf:
+            - $ref: '#/components/schemas/Money'
+          description: Sum of all items' lineTotal values.
+        merge:
+          $ref: '#/components/schemas/MergeResult'
+
+    AddCartItemRequest:
+      type: object
+      required: [productId, quantity]
+      properties:
+        productId:
+          $ref: '#/components/schemas/Uuid'
+        quantity:
+          type: integer
+          minimum: 1
+          example: 2
+
+    UpdateCartItemRequest:
+      type: object
+      required: [quantity]
+      properties:
+        quantity:
+          type: integer
+          minimum: 1
+          description: New quantity; 0 is rejected (use DELETE to remove the item).
+          example: 3
+
+    ErrorCode:
+      type: string
+      description: Cart Service error code catalog (ICD §7.1, Table 7-1).
+      enum:
+        - VALIDATION_ERROR
+        - UNAUTHORIZED
+        - FORBIDDEN
+        - CART_NOT_FOUND
+        - PRODUCT_NOT_FOUND
+        - INSUFFICIENT_INVENTORY
+        - CART_ALREADY_CONVERTED
+        - RATE_LIMITED
+        - DEPENDENCY_UNAVAILABLE
+        - INTERNAL_ERROR
+        - SERVICE_UNAVAILABLE
+
+    ErrorResponse:
+      type: object
+      description: >
+        Uniform structured error envelope (ICD §7; SDD §5.4). Internal
+        implementation details (stack traces, raw database error text) are
+        never included in details.
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details]
+          properties:
+            code:
+              $ref: '#/components/schemas/ErrorCode'
+            message:
+              type: string
+              description: Human-readable description.
+            details:
+              type: object
+              description: Additional, error-specific context.
+              additionalProperties: true
+
+    InsufficientInventoryErrorResponse:
+      description: ErrorResponse for CART-INT-01's 409, whose details.productIds lists the offending products (FR-3.9).
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details]
+          properties:
+            code:
+              $ref: '#/components/schemas/ErrorCode'
+            message:
+              type: string
+              description: Human-readable description.
+            details:
+              type: object
+              required: [productIds]
+              additionalProperties: true
+              properties:
+                productIds:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/Uuid'
