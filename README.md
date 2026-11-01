@@ -53,6 +53,7 @@ This is an npm workspaces monorepo. Run `npm install` once at the root; it links
 
 - `services/gateway/` -- the API gateway (`@ecommerce/gateway`), the public entry point.
 - `services/auth/`, `services/product-search/`, `services/cart/`, `services/checkout/` -- one service per capability thread. Stubs for now (health endpoints only); each folder's README has its commands.
+- `services/web/` -- the storefront web pages (`@ecommerce/web`, React + Vite). Product search only, with stubbed data until the gateway routes `/api/products`; see its README.
 - `packages/shared/` -- code every service uses (`@ecommerce/shared`): the postgres pool, the `Db` interface, the health endpoints, the 404/error handlers, and server startup. Test stubs live in `@ecommerce/shared/testing`.
 
 | Service | Dev container port | Container port |
@@ -62,6 +63,7 @@ This is an npm workspaces monorepo. Run `npm install` once at the root; it links
 | product-search | 3002 | 3000 |
 | cart | 3003 | 3000 |
 | checkout | 3004 | 3000 |
+| web | 3005 | -- (not containerized yet) |
 
 Every service exposes `GET /health` (liveness: the process is up) and `GET /ready` (readiness: it can reach the database; `503` if not).
 
