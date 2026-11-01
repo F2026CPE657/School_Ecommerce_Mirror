@@ -8,6 +8,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 source ./lib.sh
 
 require_docker
+# The services refuse to start without their keys and credentials.
+require_integration_env
 
 echo "==> Ensuring postgres container is up..."
 compose up -d postgres
@@ -15,7 +17,7 @@ compose up -d postgres
 echo "==> Waiting for postgres to accept connections..."
 wait_for_postgres
 
-echo "==> Recreating $INTEGRATION_DB from initdb.sql..."
+echo "==> Recreating $INTEGRATION_DB from initdb.sql and the services' migrations..."
 recreate_database "$INTEGRATION_DB"
 
 echo "==> Building and starting: ${INTEGRATION_SERVICES[*]}..."

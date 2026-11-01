@@ -5,12 +5,15 @@
 # `devdb` database via SQL rather than wiping the postgres-data volume and
 # restarting the container -- it's equivalent in effect (initdb.sql runs
 # against an empty devdb either way) and much faster, since it avoids a full
-# postgres re-init. If you actually need a true volume wipe (e.g. testing the
+# postgres re-init. Then every service's schema migrations are applied (as
+# `npm run db:migrate` does), so the tables and the sample catalog are back
+# even before the services restart. If you actually need a true volume wipe (e.g. testing the
 # container's first-boot behavior), that's still a manual escape hatch:
 #   npm run db:down
 #   docker volume rm <project>_postgres-data
 #   npm run db:up   # postgres will re-run initdb.sql itself on first boot,
 #                    # since it is baked into the image (postgres.Dockerfile)
+#   npm run db:migrate   # (or start the services, which migrate themselves)
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 source ./lib.sh
@@ -23,7 +26,7 @@ compose up -d postgres
 echo "==> Waiting for postgres to accept connections..."
 wait_for_postgres
 
-echo "==> Dropping and recreating devdb, then running initdb.sql..."
+echo "==> Dropping and recreating devdb, running initdb.sql, and applying the migrations..."
 recreate_database devdb
 
 echo "==> devdb reset complete."

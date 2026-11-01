@@ -15,6 +15,9 @@ variables:
       - .npm/
       - node_modules/
   before_script:
+    # The gateway TLS tests (TC-SEC-003) generate a throwaway certificate with
+    # the openssl CLI, which the slim image doesn't include.
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends openssl >/dev/null
     - npm ci --prefer-offline --no-audit --no-fund
 
 unit-tests:
@@ -22,7 +25,9 @@ unit-tests:
   stage: test
   script:
     - npm run typecheck
-    - npm run test
+    # Shared runners can be much slower than a laptop; a PGlite-backed test
+    # that takes ~0.4 s locally can pass the 5 s default under load.
+    - npm run test -- --testTimeout=30000 --reporter=default --reporter=junit --outputFile.junit=junit-report.xml
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

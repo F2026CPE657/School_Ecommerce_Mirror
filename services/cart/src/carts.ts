@@ -1,18 +1,26 @@
-import { createHash, randomBytes } from 'node:crypto';
+// Customer-facing cart routes (ICD CART-EXT-01..04) and the cart read helpers
+// they share with CART-INT-01. Implements SRS v1.2 FR-3.1–FR-3.6 (add,
+// remove, adjust, live pricing, persistent user carts, guest session carts);
+// docs/srs.md. Every route resolves the acting cart through identity.ts
+// (Cart ICD v1.2 §4), after the guest-cart merge when one applies (FR-3.12,
+// ICD §4.1; merge.ts).
 
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 
-import { ApiError, bearerToken } from '@ecommerce/shared';
-import type { Db } from '@ecommerce/shared';
+import { ApiError, withTransaction } from '@ecommerce/shared';
+import type { Db, TransactionalDb } from '@ecommerce/shared';
 
-import { verifyAccessToken } from './auth.ts';
 import type { AuthConfig } from './auth.ts';
 import type { ProductCatalog } from './catalog.ts';
+import { SESSION_TOKEN_HEADER, readCredentials, resolveCart } from './identity.ts';
+import type { MergeResult, ResolvedCart } from './identity.ts';
+import { applyMerge, prepareMerge, resolveCartWithMerge } from './merge.ts';
 
-export type CartStatus = 'ACTIVE' | 'CONVERTED' | 'EXPIRED';
+/** Cart ICD Table 6-3. MERGED is set by the guest-cart merge (FR-3.12, ICD §4.1). */
+export type CartStatus = 'ACTIVE' | 'CONVERTED' | 'MERGED' | 'EXPIRED';
 
-/** A line item as clients see it (OpenAPI CartItem). */
+/** A line item as clients see it (Cart ICD Table 6-2). */
 export interface CartItem {
   id: string;
   productId: string;
@@ -24,7 +32,7 @@ export interface CartItem {
   lineTotal: string;
 }
 
-/** GET /cart's response body (OpenAPI CartResponse). */
+/** The Cart representation (Cart ICD Table 6-1) returned by CART-EXT-01..04. */
 export interface CartResponse {
   cartId: string;
   status: CartStatus;
@@ -32,107 +40,24 @@ export interface CartResponse {
   subtotal: string;
   /** Total quantity across every line item. */
   itemCount: number;
+  /** Only on the response to the request that merged a guest cart (ICD §4.1). */
+  merge?: MergeResult;
 }
 
-/** Who the request is acting for (ICD §4). */
-export type Identity =
-  | { kind: 'user'; userId: string }
-  | { kind: 'guest'; sessionToken: string }
-  /** No credentials at all: a guest's first-ever request. */
-  | { kind: 'anonymous' };
-
-export const SESSION_TOKEN_HEADER = 'X-Cart-Session-Token';
-/** A guest cart expires this long after it was last used. */
-export const GUEST_CART_TTL = '30 days';
+/** Settings the cart routes need beyond credentials. */
+export interface CartRouteOptions {
+  /** GUEST_CART_TTL_SECONDS (FR-3.6). */
+  guestCartTtlSeconds: number;
+}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** The CartItem columns of cart_items, for SELECT and RETURNING lists. */
-export const ITEM_COLUMNS = `id, product_id AS "productId", name, quantity,
+/** The CartItem columns of cart_items, for SELECT lists. */
+const ITEM_COLUMNS = `id, product_id AS "productId", product_name_snapshot AS name, quantity,
   unit_price_snapshot::text AS "unitPriceSnapshot",
   (quantity * unit_price_snapshot)::text AS "lineTotal"`;
 
-/**
- * Resolves the request's identity. A bearer token wins over a session token;
- * throws 401 if the bearer token is malformed, expired, or wrongly signed.
- */
-export function identify(req: Request, auth: AuthConfig): Identity {
-  const token = bearerToken(req);
-  if (token !== undefined) return { kind: 'user', userId: verifyAccessToken(token, auth) };
-  const sessionToken = req.get(SESSION_TOKEN_HEADER);
-  if (sessionToken) return { kind: 'guest', sessionToken };
-  return { kind: 'anonymous' };
-}
-
-/** The ACTIVE cart for `identity`, or null if it has none. */
-export async function findCart(db: Db, identity: Identity): Promise<string | null> {
-  if (identity.kind === 'user') {
-    const { rows } = await db.query(
-      `SELECT id FROM carts WHERE user_id = $1 AND status = 'ACTIVE'`,
-      [identity.userId],
-    );
-    return (rows[0] as { id: string } | undefined)?.id ?? null;
-  }
-  if (identity.kind === 'guest') {
-    const hash = hashSessionToken(identity.sessionToken);
-    // Using a guest cart keeps it alive.
-    const { rows } = await db.query(
-      `UPDATE carts SET expires_at = now() + interval '${GUEST_CART_TTL}'
-       WHERE session_token_hash = $1 AND status = 'ACTIVE' AND expires_at > now()
-       RETURNING id`,
-      [hash],
-    );
-    const id = (rows[0] as { id: string } | undefined)?.id;
-    if (id) return id;
-    // Unknown, converted, or expired; if expired, record that.
-    await db.query(
-      `UPDATE carts SET status = 'EXPIRED', updated_at = now()
-       WHERE session_token_hash = $1 AND status = 'ACTIVE'`,
-      [hash],
-    );
-  }
-  return null;
-}
-
-/**
- * The ACTIVE cart for `identity`, created if it has none. A new guest cart
- * comes with a new session token, which is also set on `res`.
- */
-export async function findOrCreateCart(db: Db, identity: Identity, res: Response): Promise<string> {
-  const existing = await findCart(db, identity);
-  if (existing) return existing;
-
-  if (identity.kind === 'user') {
-    // Another request may be creating the same user's cart right now; the
-    // partial unique index lets only one win, and the loser reads the winner's.
-    const { rows } = await db.query(
-      `INSERT INTO carts (user_id) VALUES ($1)
-       ON CONFLICT (user_id) WHERE status = 'ACTIVE' DO NOTHING
-       RETURNING id`,
-      [identity.userId],
-    );
-    const id = (rows[0] as { id: string } | undefined)?.id ?? (await findCart(db, identity));
-    if (!id) throw new Error(`could not create a cart for user ${identity.userId}`);
-    return id;
-  }
-
-  const sessionToken = randomBytes(32).toString('base64url');
-  const { rows } = await db.query(
-    `INSERT INTO carts (session_token_hash, expires_at)
-     VALUES ($1, now() + interval '${GUEST_CART_TTL}')
-     RETURNING id`,
-    [hashSessionToken(sessionToken)],
-  );
-  res.set(SESSION_TOKEN_HEADER, sessionToken);
-  return (rows[0] as { id: string }).id;
-}
-
-/** Only the hash is stored, so a database leak doesn't leak usable tokens. */
-export function hashSessionToken(token: string): string {
-  return createHash('sha256').update(token).digest('hex');
-}
-
-/** A cart's line items, oldest first. */
+/** A cart's line items, oldest first. FR-3.4: each with its line total. */
 export async function getItems(db: Db, cartId: string): Promise<CartItem[]> {
   const { rows } = await db.query(
     `SELECT ${ITEM_COLUMNS} FROM cart_items WHERE cart_id = $1 ORDER BY created_at, id`,
@@ -141,7 +66,7 @@ export async function getItems(db: Db, cartId: string): Promise<CartItem[]> {
   return rows as CartItem[];
 }
 
-/** Sum of the line totals, as a two-place decimal string. */
+/** Sum of the line totals, as a two-place decimal string. FR-3.4: cart total. */
 export function subtotal(items: { lineTotal: string }[]): string {
   // Integer cents, so there's no floating-point rounding.
   const cents = items.reduce((sum, item) => sum + toCents(item.lineTotal), 0);
@@ -153,109 +78,158 @@ function toCents(price: string): number {
   return Number(whole) * 100 + Number(fraction.padEnd(2, '0').slice(0, 2));
 }
 
-/** A line item's cart and product, or throws 404 if there's no such item. */
-async function findItem(db: Db, itemId: string): Promise<{ cartId: string; productId: string }> {
-  if (!UUID.test(itemId)) throw itemNotFound();
-  const { rows } = await db.query(
-    `SELECT cart_id AS "cartId", product_id AS "productId" FROM cart_items WHERE id = $1`,
-    [itemId],
-  );
-  const item = rows[0] as { cartId: string; productId: string } | undefined;
-  if (!item) throw itemNotFound();
-  return item;
+/** FR-3.4: the full Cart representation (Table 6-1), with subtotal and itemCount. */
+export function cartResponse({ cartId, merge }: ResolvedCart, items: CartItem[]): CartResponse {
+  return {
+    cartId,
+    // resolveCart only ever yields an ACTIVE cart.
+    status: 'ACTIVE',
+    items,
+    subtotal: subtotal(items),
+    itemCount: items.reduce((n, item) => n + item.quantity, 0),
+    ...(merge ? { merge } : {}),
+  };
 }
 
-/** The item, if it belongs to `identity`'s cart: 404 if it doesn't exist, 403 if it's someone else's. */
-async function findOwnItem(db: Db, identity: Identity, itemId: string): Promise<{ productId: string }> {
-  const item = await findItem(db, itemId);
-  const cartId = await findCart(db, identity);
-  if (item.cartId !== cartId) {
-    throw new ApiError(403, 'FORBIDDEN', 'This item does not belong to your cart');
-  }
-  return item;
+/** FR-3.6: hands a newly created guest cart's token to the client (ICD §4). */
+function sendIssuedToken(res: Response, { issuedSessionToken }: ResolvedCart): void {
+  if (issuedSessionToken) res.set(SESSION_TOKEN_HEADER, issuedSessionToken);
+}
+
+/**
+ * The product of item `itemId`, if the item is in cart `cartId`. A malformed,
+ * nonexistent, or another cart's item id all get the same 403 FORBIDDEN (Cart
+ * ICD Table 7-1, §9.2, §9.3). SRS §3.6.3: deny access to another user's cart.
+ */
+async function findItemInCart(db: Db, cartId: string, itemId: string): Promise<string> {
+  if (!UUID.test(itemId)) throw itemForbidden();
+  const { rows } = await db.query(`SELECT product_id AS "productId" FROM cart_items WHERE id = $1 AND cart_id = $2`, [
+    itemId,
+    cartId,
+  ]);
+  const item = rows[0] as { productId: string } | undefined;
+  if (!item) throw itemForbidden();
+  return item.productId;
 }
 
 /** The /cart routes (ICD CART-EXT-01..04). */
-export function createCartRouter(db: Db, catalog: ProductCatalog, auth: AuthConfig): Router {
+export function createCartRouter(
+  db: TransactionalDb,
+  catalog: ProductCatalog,
+  auth: AuthConfig,
+  { guestCartTtlSeconds }: CartRouteOptions,
+): Router {
   const router = Router();
+  const resolve = { create: true, guestCartTtlSeconds } as const;
 
   // Retrieve the current cart, creating an empty one if there's none
   // (CART-EXT-01).
+  // FR-3.4: return line-item totals and the cart subtotal.
+  // FR-3.5, FR-3.6: the user's persistent cart or the guest's session cart.
+  // FR-3.12: with both credentials, merges the guest cart first (ICD §4.1).
   router.get('/cart', async (req: Request, res: Response) => {
-    const identity = identify(req, auth);
-    const cartId = await findOrCreateCart(db, identity, res);
-    const items = await getItems(db, cartId);
-    const body: CartResponse = {
-      cartId,
-      status: 'ACTIVE',
-      items,
-      subtotal: subtotal(items),
-      itemCount: items.reduce((n, item) => n + item.quantity, 0),
-    };
-    res.json(body);
+    const creds = readCredentials(req, auth);
+    const cart = await resolveCartWithMerge(db, catalog, creds, resolve);
+    sendIssuedToken(res, cart);
+    res.json(cartResponse(cart, await getItems(db, cart.cartId)));
   });
 
   // Add a product, or add to its quantity if it's already in the cart
   // (CART-EXT-02).
+  // FR-3.1: add a product in a specified quantity, snapshotting its name and
+  // price.
+  // FR-3.3: an increase is capped at available inventory.
+  // FR-3.4: returns the full updated cart (201).
+  // FR-3.12: with both credentials, merges the guest cart first (ICD §4.1).
   router.post('/cart/items', async (req: Request, res: Response) => {
-    const identity = identify(req, auth);
+    const creds = readCredentials(req, auth);
     const { productId, quantity } = parseAddItem(req.body);
 
+    // Validated before any write, so an unknown product, too little stock, or
+    // an unreachable catalog changes nothing (ICD §8.1).
     const product = await catalog.getProduct(productId);
-    if (!product) throw new ApiError(404, 'PRODUCT_NOT_FOUND', 'No such product', { productId });
+    if (!product) throw new ApiError('PRODUCT_NOT_FOUND', 'No such product', { productId });
     if (quantity > product.inventoryCount) throw insufficientInventory(product.inventoryCount);
 
-    const cartId = await findOrCreateCart(db, identity, res);
-    // The guard on the update rejects an increment past the available stock.
-    // The price snapshot is taken when the product is first added and kept.
-    const { rows } = await db.query(
-      `INSERT INTO cart_items (cart_id, product_id, name, unit_price_snapshot, quantity)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (cart_id, product_id) DO UPDATE
-         SET quantity = cart_items.quantity + EXCLUDED.quantity, updated_at = now()
-         WHERE cart_items.quantity + EXCLUDED.quantity <= $6
-       RETURNING ${ITEM_COLUMNS}`,
-      [cartId, product.id, product.name, product.price, quantity, product.inventoryCount],
-    );
-    const item = rows[0] as CartItem | undefined;
-    if (!item) throw insufficientInventory(product.inventoryCount);
-    res.status(201).json(item);
+    // FR-3.12: a guest-cart merge's inventory is fetched up front too; the
+    // merge itself runs first inside the add's transaction, so the add sees
+    // the merged quantities and a rejected add leaves the merge undone (ICD
+    // §4.1).
+    const pendingMerge = await prepareMerge(db, catalog, creds);
+
+    // Creating the cart and writing its line commit together, so a rejected
+    // add leaves no new cart behind and issues no token (SRS §3.6.1).
+    const { cart, items } = await withTransaction(db, async (tx) => {
+      const merge = pendingMerge && (await applyMerge(tx, catalog, pendingMerge));
+      const resolved = await resolveCart(tx, creds, resolve);
+      const cart: ResolvedCart = merge ? { ...resolved, merge } : resolved;
+      // The guard on the update rejects an increment past the available stock.
+      // The name and price snapshots are taken when the product is first added
+      // and kept.
+      const { rows } = await tx.query(
+        `INSERT INTO cart_items (cart_id, product_id, product_name_snapshot, unit_price_snapshot, quantity)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (cart_id, product_id) DO UPDATE
+           SET quantity = cart_items.quantity + EXCLUDED.quantity, updated_at = now()
+           WHERE cart_items.quantity + EXCLUDED.quantity <= $6
+         RETURNING id`,
+        [cart.cartId, product.id, product.name, product.price, quantity, product.inventoryCount],
+      );
+      if (!rows[0]) throw insufficientInventory(product.inventoryCount);
+      return { cart, items: await getItems(tx, cart.cartId) };
+    });
+    sendIssuedToken(res, cart);
+    res.status(201).json(cartResponse(cart, items));
   });
 
   // Set an item's quantity (CART-EXT-03). Re-checks stock; keeps the price
   // snapshot.
+  // FR-3.3: increase or decrease a product's quantity, subject to inventory.
+  // FR-3.4: returns the full updated cart (200).
+  // FR-3.12: with both credentials, merges the guest cart first (ICD §4.1).
   router.patch('/cart/items/:itemId', async (req: Request<{ itemId: string }>, res: Response) => {
-    const identity = identify(req, auth);
+    const creds = readCredentials(req, auth);
     const quantity = parseQuantity(req.body);
-    const { productId } = await findOwnItem(db, identity, req.params.itemId);
+    const cart = await resolveCartWithMerge(db, catalog, creds, resolve);
+    sendIssuedToken(res, cart);
+    const productId = await findItemInCart(db, cart.cartId, req.params.itemId);
 
-    // A product that's gone from the catalog has no stock to add from.
     const product = await catalog.getProduct(productId);
-    const available = product?.inventoryCount ?? 0;
-    if (quantity > available) throw insufficientInventory(available);
+    if (!product) throw new ApiError('PRODUCT_NOT_FOUND', 'This product is no longer in the catalog', { productId });
+    if (quantity > product.inventoryCount) throw insufficientInventory(product.inventoryCount);
 
     const { rows } = await db.query(
-      `UPDATE cart_items SET quantity = $2, updated_at = now() WHERE id = $1 RETURNING ${ITEM_COLUMNS}`,
-      [req.params.itemId, quantity],
+      `UPDATE cart_items SET quantity = $3, updated_at = now() WHERE id = $1 AND cart_id = $2 RETURNING id`,
+      [req.params.itemId, cart.cartId, quantity],
     );
-    const item = rows[0] as CartItem | undefined;
     // Removed by a concurrent request since we looked it up.
-    if (!item) throw itemNotFound();
-    res.json(item);
+    if (!rows[0]) throw itemForbidden();
+    res.json(cartResponse(cart, await getItems(db, cart.cartId)));
   });
 
   // Remove an item whatever its quantity (CART-EXT-04).
+  // FR-3.2: remove a product entirely from the cart.
+  // FR-3.4: returns the full updated cart (200).
+  // FR-3.12: with both credentials, merges the guest cart first (ICD §4.1).
   router.delete('/cart/items/:itemId', async (req: Request<{ itemId: string }>, res: Response) => {
-    const identity = identify(req, auth);
-    await findOwnItem(db, identity, req.params.itemId);
-    await db.query('DELETE FROM cart_items WHERE id = $1', [req.params.itemId]);
-    res.status(204).end();
+    const creds = readCredentials(req, auth);
+    const cart = await resolveCartWithMerge(db, catalog, creds, resolve);
+    sendIssuedToken(res, cart);
+    const { itemId } = req.params;
+    if (!UUID.test(itemId)) throw itemForbidden();
+
+    const { rows } = await db.query('DELETE FROM cart_items WHERE id = $1 AND cart_id = $2 RETURNING id', [
+      itemId,
+      cart.cartId,
+    ]);
+    if (!rows[0]) throw itemForbidden();
+    res.json(cartResponse(cart, await getItems(db, cart.cartId)));
   });
 
   return router;
 }
 
-/** Validates POST /cart/items' body (OpenAPI AddItemRequest). */
+/** Validates POST /cart/items' body (Cart ICD CART-EXT-02 request body). */
 export function parseAddItem(body: unknown): { productId: string; quantity: number } {
   const productId = (body as { productId?: unknown } | undefined)?.productId;
   if (typeof productId !== 'string' || !UUID.test(productId)) {
@@ -264,7 +238,7 @@ export function parseAddItem(body: unknown): { productId: string; quantity: numb
   return { productId, quantity: parseQuantity(body) };
 }
 
-/** Validates a body's `quantity` (OpenAPI AddItemRequest, AdjustQuantityRequest). */
+/** Validates a body's `quantity` (Cart ICD CART-EXT-02, CART-EXT-03 request bodies). */
 export function parseQuantity(body: unknown): number {
   const quantity = (body as { quantity?: unknown } | undefined)?.quantity;
   if (typeof quantity !== 'number' || !Number.isSafeInteger(quantity) || quantity < 1) {
@@ -274,13 +248,14 @@ export function parseQuantity(body: unknown): number {
 }
 
 function invalid(field: string, message: string): ApiError {
-  return new ApiError(400, 'VALIDATION_ERROR', message, { field });
+  return new ApiError('VALIDATION_ERROR', message, { field });
 }
 
 function insufficientInventory(available: number): ApiError {
-  return new ApiError(409, 'INSUFFICIENT_INVENTORY', 'Not enough of this product in stock', { available });
+  return new ApiError('INSUFFICIENT_INVENTORY', 'Not enough of this product in stock', { available });
 }
 
-function itemNotFound(): ApiError {
-  return new ApiError(404, 'ITEM_NOT_FOUND', 'No such cart item');
+/** Cart ICD Table 7-1: the same 403 whether the item is malformed, missing, or not yours. */
+function itemForbidden(): ApiError {
+  return new ApiError('FORBIDDEN', 'This item does not belong to your cart');
 }

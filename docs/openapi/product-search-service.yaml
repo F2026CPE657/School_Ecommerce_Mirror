@@ -1,0 +1,1146 @@
+openapi: 3.0.3
+info:
+  title: FreshCart Product Search Service API
+  version: "1.2.0"
+  description: >
+    REST interface for the FreshCart Product Search Service: text search with
+    fuzzy (trigram) matching, hierarchical category navigation, multi-criteria
+    filtering, sorting, pagination, product detail retrieval, and
+    featured-product display, plus the internal product-validation and pricing
+    lookup used by the Cart Service and other internal callers.
+
+
+    Generated from the FreshCart Product Search Service Interface Control
+    Document (ICD) v1.2 (docs/icd/product-search-service.md), which remains the
+    source of truth for interface behaviour, error semantics, and traceability
+    to FreshCart SRS v1.2, SDD v1.2, and STP v1.1 (ICD as amended
+    2026-10-26). Where this file and the ICD differ, the ICD governs.
+
+
+    The public endpoints under /products and /categories (PCAT-EXT-01 to
+    PCAT-EXT-05) are intentionally unauthenticated: guests and registered
+    users alike may call them (FR-2.1, ICD §2, §4.1, §4.4). An Authorization
+    header sent to them is ignored: it is neither verified nor rejected and
+    does not change the result (ICD §4.4). The endpoint under /internal
+    (PCAT-INT-01) is a service-to-service interface that is not reachable
+    through the API Gateway; the Gateway never routes /internal paths
+    (ICD §4.3; SDD §4.5.2). It is documented here for completeness and is
+    key-only: it requires the shared X-Internal-Key header and no customer
+    credential.
+
+
+    Not modelled as HTTP operations: the Product Search Service to PostgreSQL
+    interface (ICD §4.2) and the Checkout/Order Service's direct cross-schema
+    writes to products.inventory_count (ICD §4.5), which have no HTTP surface.
+
+
+    Error envelope and codes: see the ErrorResponse and ErrorCode schemas
+    (ICD §6, Table 6-1). Each operation lists the HTTP statuses in that
+    endpoint's ICD error table plus the catalog-wide statuses of ICD §6:
+    500 INTERNAL_ERROR and 503 SERVICE_UNAVAILABLE on every endpoint, and
+    429 RATE_LIMITED on every public endpoint routed through the Gateway.
+    Through the Gateway a client can additionally receive the Gateway's own
+    502 DEPENDENCY_UNAVAILABLE (this service unreachable or not answering
+    within 30 s) and 404 RESOURCE_NOT_FOUND for any unrouted path, including
+    /internal/* (SDD §4.5.1).
+    A 400 VALIDATION_ERROR names the offending query parameter in
+    details.parameter; every other error has empty details ({}).
+  contact:
+    name: FreshCart QA / Architecture Team
+externalDocs:
+  description: FreshCart Product Search Service ICD v1.2
+  url: "../icd/product-search-service.md"
+
+servers:
+  - url: http://localhost:8080
+    description: >
+      API Gateway (public entry point, integration environment, SDD §2.3),
+      which routes /products and /categories to this service. The Gateway
+      serves HTTPS (TLS 1.2+) only when TLS_CERT_PATH and TLS_KEY_PATH are
+      set; otherwise, as in the integration deployment, it serves plain HTTP
+      (development only). Production deployments terminate TLS 1.2+ at the
+      Gateway (ICD §4.1, §8.1; SDD §4.5.1). /internal/* paths are never
+      routed by the Gateway (404 RESOURCE_NOT_FOUND).
+  - url: http://localhost:3002
+    description: >
+      Product Search Service reached directly on its own development port
+      (SDD §2.3 assigns domain services ports 3001-3004; Product Search is
+      3002; inside its container it listens on 3000, e.g.
+      http://product-search:3000). Plain HTTP. Used for direct access in
+      development (ICD §4.1), and for /internal/* from other services over
+      the container network.
+
+tags:
+  - name: Search and Browse
+    description: Product search, filtering, sorting, pagination, and product detail (PCAT-EXT-01, PCAT-EXT-02).
+  - name: Categories
+    description: Hierarchical category navigation (PCAT-EXT-03, PCAT-EXT-04).
+  - name: Featured Products
+    description: Curated featured products for promotional display (PCAT-EXT-05).
+  - name: Internal
+    description: >
+      Service-to-service interfaces (ICD §4.3), not exposed through the API
+      Gateway and reachable only over the internal container network.
+
+paths:
+  /products:
+    get:
+      tags: [Search and Browse]
+      operationId: searchProducts
+      summary: Search, browse, and filter products
+      description: >
+        Returns a paginated, filterable list of product summaries
+        (ICD PCAT-EXT-01). When `query` is present, results are ranked by
+        relevance against product name and description using fuzzy
+        (trigram-based) matching, so minor misspellings or partial terms still
+        return relevant results (FR-2.2). Any combination of `category`,
+        `priceMin`, `priceMax`, and `brand` may be supplied together; they are
+        combined with logical AND (FR-2.4). Results are ordered by `sort`
+        (FR-2.10); when `sort` is omitted, results are ranked by relevance if
+        `query` is present and ordered by name ascending otherwise. Every
+        ordering remains subject to the supplied filters. Read-only; no side
+        effects.
+
+
+        Authentication: none required (FR-2.1). Guests and registered users are
+        treated identically. Per ICD §4.4 this service does not run the JWT
+        Verification Middleware on public endpoints, so an Authorization
+        header, if a client sends one, is ignored: it is neither verified nor
+        rejected and does not change the result.
+
+
+        Pagination (ICD Table 5-5): totalPages is ceil(totalItems / pageSize)
+        and is 0 when totalItems is 0. A `page` beyond totalPages (including
+        page 1 when totalPages is 0) returns 200 with an empty items array.
+
+
+        Ordering: ties within every sort order, relevance included, are
+        broken by product id, so pages are stable (ICD PCAT-EXT-01). A
+        well-formed `category` UUID that matches no category is not an error:
+        it returns 200 with an empty items array. No length limit is imposed
+        on `query` or `brand`. An empty parameter value (e.g. `query=`) is
+        treated as absent; a parameter given more than once returns 400
+        VALIDATION_ERROR.
+
+
+        Performance (ICD §7): at least 95% of requests complete within 500 ms
+        under nominal load, measured at the server (SRS §3.3, TC-PERF-001).
+      x-interface-id: PCAT-EXT-01
+      x-traces-to: [FR-2.1, FR-2.2, FR-2.3, FR-2.4, FR-2.6, FR-2.7, FR-2.8, FR-2.10, TC-SRCH-001, TC-SRCH-002, TC-SRCH-003, TC-SRCH-004, TC-SRCH-005, TC-SRCH-006, TC-SRCH-007, TC-SRCH-009, TC-SRCH-010, TC-SRCH-011, TC-SRCH-013, TC-SRCH-014]
+      security: []
+      parameters:
+        - name: query
+          in: query
+          required: false
+          description: >
+            Free-text search term, matched against product name and
+            description using fuzzy (trigram) matching (FR-2.2). This is the
+            parameter most directly derived from arbitrary user input; it is
+            used only through parameterized queries (ICD §8.3).
+          schema:
+            type: string
+          example: banan
+        - name: category
+          in: query
+          required: false
+          description: >
+            Restricts results to this category and its descendant categories.
+            A value that is not a well-formed UUID returns 400 VALIDATION_ERROR;
+            a well-formed UUID that matches no category returns 200 with an
+            empty items array.
+          schema:
+            type: string
+            format: uuid
+        - name: priceMin
+          in: query
+          required: false
+          description: >
+            Inclusive lower price bound: a non-negative decimal with up to two
+            fractional digits (e.g. "4", "4.5", "4.99"). Any other value
+            (negative, more than two fractional digits, non-numeric) returns
+            400 VALIDATION_ERROR, as does priceMin exceeding priceMax when both
+            bounds are supplied.
+          schema:
+            $ref: '#/components/schemas/PriceBound'
+          example: "1.50"
+        - name: priceMax
+          in: query
+          required: false
+          description: >
+            Inclusive upper price bound: a non-negative decimal with up to two
+            fractional digits (e.g. "4", "4.5", "4.99"). Any other value
+            returns 400 VALIDATION_ERROR, as does priceMin exceeding priceMax
+            when both bounds are supplied.
+          schema:
+            $ref: '#/components/schemas/PriceBound'
+          example: "5.99"
+        - name: brand
+          in: query
+          required: false
+          description: Exact, case-insensitive brand match.
+          schema:
+            type: string
+          example: FreshCart Organics
+        - name: sort
+          in: query
+          required: false
+          description: >
+            Result order (FR-2.10). Default: `relevance` when `query` is
+            present, otherwise `name_asc` (the default is conditional, so no
+            schema default is declared). `relevance` is accepted only when
+            `query` is present; `sort=relevance` without `query`, or any value
+            not in the enum, returns 400 VALIDATION_ERROR. Ties within any
+            order (relevance included) are broken by product id, so pages are
+            stable.
+          schema:
+            type: string
+            enum: [relevance, price_asc, price_desc, name_asc, name_desc]
+          example: price_asc
+        - name: page
+          in: query
+          required: false
+          description: >
+            1-based page number. Default 1. A value less than 1, or a
+            non-integer, returns 400 VALIDATION_ERROR. A page beyond
+            totalPages is not an error: it
+            returns 200 with an empty items array.
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: pageSize
+          in: query
+          required: false
+          description: >
+            Results per page. Default 20, 1 to 100; a value above 100 or below
+            1, or a non-integer, returns 400 VALIDATION_ERROR (it is not
+            silently clamped).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: >
+            A page of product summaries in the pagination envelope
+            (Tables 5-1 and 5-5).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductSummaryPage'
+              example:
+                items:
+                  - id: 3f6c2a9e-8b1d-4c7a-9e2f-5a1b6c7d8e90
+                    sku: FC-PRD-000123
+                    name: Organic Bananas
+                    price: "0.69"
+                    brand: FreshCart Organics
+                    primaryImageUrl: https://cdn.freshcart.example/img/000123-0.jpg
+                    availability: IN_STOCK
+                page: 1
+                pageSize: 20
+                totalItems: 137
+                totalPages: 7
+        '400':
+          description: >
+            VALIDATION_ERROR. pageSize is outside 1 to 100, page is less than
+            1, page or pageSize is not an integer, priceMin or priceMax is not
+            a non-negative decimal with up to two fractional digits, priceMin
+            exceeds priceMax, category is not a well-formed UUID, sort is not a
+            recognized value (or is relevance without query), or a parameter
+            is given more than once. details.parameter names the offending
+            parameter (for an inverted price range, priceMin).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                pageSizeOutOfRange:
+                  summary: pageSize above 100 (or below 1)
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: pageSize must be between 1 and 100
+                      details:
+                        parameter: pageSize
+                pageBelowOne:
+                  summary: page less than 1
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: page must be 1 or greater
+                      details:
+                        parameter: page
+                pageNotInteger:
+                  summary: page is not an integer
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: page must be an integer
+                      details:
+                        parameter: page
+                malformedPrice:
+                  summary: priceMin with more than two fractional digits
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: priceMin must be a non-negative decimal with up to two fractional digits, e.g. "4.99"
+                      details:
+                        parameter: priceMin
+                priceRangeInverted:
+                  summary: priceMin greater than priceMax
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: priceMin must not exceed priceMax
+                      details:
+                        parameter: priceMin
+                malformedCategory:
+                  summary: category is not a UUID
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: category must be a well-formed UUID
+                      details:
+                        parameter: category
+                relevanceWithoutQuery:
+                  summary: sort=relevance without query
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: sort=relevance requires a query
+                      details:
+                        parameter: sort
+                unknownSort:
+                  summary: unrecognised sort value
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: sort must be one of relevance, price_asc, price_desc, name_asc, name_desc
+                      details:
+                        parameter: sort
+                repeatedParameter:
+                  summary: a parameter given more than once (e.g. brand=a&brand=b)
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: brand must be given at most once
+                      details:
+                        parameter: brand
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /products/featured:
+    get:
+      tags: [Featured Products]
+      operationId: listFeaturedProducts
+      summary: List featured products
+      description: >
+        Returns a curated set of featured products for promotional display,
+        independent of any search query or category/price/brand filter
+        (ICD PCAT-EXT-05, FR-2.9). The curation source (e.g. a manually
+        maintained flag or promotional list) is an implementation detail of
+        the data-management process referenced in SRS §2.5 and is not defined
+        by this interface. The response is not paginated; at most `limit`
+        items are returned.
+
+
+        Path precedence: this literal path takes precedence over the templated
+        path /products/{productId}. GET /products/featured always invokes this
+        operation and is never interpreted as a product-detail request for a
+        product whose identifier is "featured" (which in any case is not a
+        UUID). OpenAPI treats the two as distinct paths.
+
+
+        Authentication: none required (FR-2.1). An Authorization header, if
+        sent, is ignored (ICD §4.4).
+
+
+        Ordering: featured items are ordered by product name, then product
+        id, so the result is stable (ICD PCAT-EXT-05).
+      x-interface-id: PCAT-EXT-05
+      x-traces-to: [FR-2.9, TC-SRCH-012]
+      security: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: >
+            Maximum number of featured products to return. Default 10,
+            maximum 50. A value above 50 or below 1, or a non-integer,
+            returns 400 VALIDATION_ERROR.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 10
+      responses:
+        '200':
+          description: Featured product summaries (Table 5-1).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeaturedProductList'
+              example:
+                items:
+                  - id: 3f6c2a9e-8b1d-4c7a-9e2f-5a1b6c7d8e90
+                    sku: FC-PRD-000123
+                    name: Organic Bananas
+                    price: "0.69"
+                    brand: FreshCart Organics
+                    primaryImageUrl: null
+                    availability: OUT_OF_STOCK
+        '400':
+          description: >
+            VALIDATION_ERROR. limit exceeds the defined maximum (50), is less
+            than 1, is not an integer, or is given more than once.
+            details.parameter is "limit".
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                limitTooLarge:
+                  summary: limit above 50
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: limit must not exceed 50
+                      details:
+                        parameter: limit
+                limitBelowOne:
+                  summary: limit less than 1
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: limit must be 1 or greater
+                      details:
+                        parameter: limit
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /products/{productId}:
+    get:
+      tags: [Search and Browse]
+      operationId: getProductDetail
+      summary: Retrieve product detail
+      description: >
+        Returns the full detail record for a single product: name,
+        description, price, brand, owning category, zero or more images
+        ordered by sortOrder, current inventory count, and availability
+        status (ICD PCAT-EXT-02, FR-2.5, Table 5-2). Read-only.
+
+
+        Authentication: none required (FR-2.1). An Authorization header, if
+        sent, is ignored (ICD §4.4).
+      x-interface-id: PCAT-EXT-02
+      x-traces-to: [FR-2.5, TC-SRCH-008]
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ProductIdPath'
+      responses:
+        '200':
+          description: Product detail (Table 5-2).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductDetail'
+              example:
+                id: 3f6c2a9e-8b1d-4c7a-9e2f-5a1b6c7d8e90
+                sku: FC-PRD-000123
+                name: Organic Bananas
+                description: Fair-trade organic bananas, sold individually.
+                price: "0.69"
+                brand: FreshCart Organics
+                category:
+                  id: 9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d
+                  name: Fruit
+                images:
+                  - id: 0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e
+                    url: https://cdn.freshcart.example/img/000123-0.jpg
+                    sortOrder: 0
+                  - id: 1c2d3e4f-5a6b-4c7d-9e8f-0a1b2c3d4e5f
+                    url: https://cdn.freshcart.example/img/000123-1.jpg
+                    sortOrder: 1
+                inventoryCount: 42
+                availability: IN_STOCK
+        '404':
+          description: >
+            RESOURCE_NOT_FOUND. No product with the given identifier exists, or
+            productId is not a well-formed UUID (treated as an unknown
+            identifier, ICD §8.3).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: RESOURCE_NOT_FOUND
+                  message: Product not found
+                  details: {}
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /categories:
+    get:
+      tags: [Categories]
+      operationId: listCategories
+      summary: List categories
+      description: >
+        Returns the categories at one level of the category hierarchy,
+        supporting navigation between parent and child categories
+        (ICD PCAT-EXT-03, FR-2.3). When `parentId` is omitted, the top-level
+        (root) categories are returned; otherwise the direct children of that
+        category are returned.
+
+
+        Authentication: none required (FR-2.1). An Authorization header, if
+        sent, is ignored (ICD §4.4).
+
+
+        Ordering: categories are ordered by name, then id (ICD PCAT-EXT-03).
+      x-interface-id: PCAT-EXT-03
+      x-traces-to: [FR-2.3, TC-SRCH-004, TC-SRCH-005]
+      security: []
+      parameters:
+        - name: parentId
+          in: query
+          required: false
+          description: >
+            Returns the direct children of this category; omit for top-level
+            categories. A malformed UUID returns 400; a well-formed UUID that
+            matches no category returns 404.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Categories at the requested level.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CategoryList'
+              example:
+                categories:
+                  - id: 9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d
+                    name: Fruit
+                    parentCategoryId: null
+                    hasSubcategories: true
+        '400':
+          description: >
+            VALIDATION_ERROR. parentId is not a well-formed UUID (or is given
+            more than once). details.parameter is "parentId".
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: parentId must be a well-formed UUID
+                  details:
+                    parameter: parentId
+        '404':
+          description: RESOURCE_NOT_FOUND. parentId was supplied but does not correspond to an existing category.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: RESOURCE_NOT_FOUND
+                  message: Category not found
+                  details: {}
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /categories/{categoryId}:
+    get:
+      tags: [Categories]
+      operationId: getCategoryDetail
+      summary: Retrieve category detail
+      description: >
+        Returns a single category together with its immediate subcategories,
+        supporting the child-navigation half of the parent/child browsing
+        requirement (ICD PCAT-EXT-04, FR-2.3).
+
+
+        Authentication: none required (FR-2.1). An Authorization header, if
+        sent, is ignored (ICD §4.4).
+      x-interface-id: PCAT-EXT-04
+      x-traces-to: [FR-2.3, TC-SRCH-004, TC-SRCH-005]
+      security: []
+      parameters:
+        - name: categoryId
+          in: path
+          required: true
+          description: >
+            Category identifier (UUID v4). A value that is not a well-formed
+            UUID is treated as an unknown identifier and returns 404
+            RESOURCE_NOT_FOUND (ICD §8.3), not 400.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Category detail with immediate subcategories.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CategoryDetail'
+              example:
+                id: 9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d
+                name: Fruit
+                parentCategoryId: null
+                subcategories:
+                  - id: 2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a
+                    name: Tropical Fruit
+        '404':
+          description: >
+            RESOURCE_NOT_FOUND. No category with the given identifier exists,
+            or categoryId is not a well-formed UUID (treated as an unknown
+            identifier, ICD §8.3).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: RESOURCE_NOT_FOUND
+                  message: Category not found
+                  details: {}
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /internal/products/{productId}:
+    servers:
+      - url: http://localhost:3002
+        description: >
+          Direct service URL (development). In deployed environments this path
+          is reachable only over the internal container network, in plain HTTP
+          (ICD §8.1; SDD §5.3); the API Gateway never routes /internal paths.
+    get:
+      tags: [Internal]
+      operationId: getInternalProduct
+      summary: Validate product and retrieve current price and inventory (internal)
+      description: >
+        Service-to-service lookup (ICD PCAT-INT-01). Not exposed through the
+        API Gateway; reachable only over the internal container network.
+        Returns the minimal fields a caller needs to add or adjust a cart line
+        item: current name and price (to snapshot at add time, per
+        TC-CART-007), current inventory count (to bound quantity adjustments,
+        FR-3.3), and an existence/availability check. The Cart Service calls it
+        when an item is added, when a quantity is increased, when a guest cart
+        is merged at login, and again before checkout (FR-3.9); any internal
+        caller holding the internal API key, including the Checkout/Order
+        Service, may use it (ICD §1.2, §4.3).
+
+
+        Side effects: none (read-only). The caller, not the Product Search
+        Service, persists any snapshot of the returned name and price (for the
+        Cart Service, product_name_snapshot and unit_price_snapshot). On 404
+        the caller must reject its operation rather than store a reference to
+        a nonexistent product.
+
+
+        Authentication: key-only. The X-Internal-Key header must match
+        INTERNAL_API_KEY (ICD §4.4). Callers do not forward the customer's
+        Authorization bearer token or X-Cart-Session-Token, and the service
+        ignores either header if present. Not routed through the Gateway, so
+        429 RATE_LIMITED does not apply (ICD §6, §8.4).
+      x-interface-id: PCAT-INT-01
+      x-traces-to: [FR-3.1, FR-3.3, FR-3.4, FR-3.9, TC-CART-001, TC-CART-002, TC-CART-003, TC-CART-006, TC-CART-007, TC-CART-015, TC-INT-008]
+      security:
+        - internalKey: []
+      parameters:
+        - $ref: '#/components/parameters/ProductIdPath'
+      responses:
+        '200':
+          description: Current product name, price, inventory, and availability.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalProduct'
+              example:
+                id: 3f6c2a9e-8b1d-4c7a-9e2f-5a1b6c7d8e90
+                sku: FC-PRD-000123
+                name: Organic Bananas
+                price: "0.69"
+                inventoryCount: 42
+                availability: IN_STOCK
+        '401':
+          description: UNAUTHORIZED. The X-Internal-Key header is missing or does not match INTERNAL_API_KEY.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: A valid X-Internal-Key header is required.
+                  details: {}
+        '404':
+          description: >
+            RESOURCE_NOT_FOUND. No product with the given identifier exists,
+            or productId is not a well-formed UUID (treated as an unknown
+            identifier, ICD §8.3); the caller must reject its operation rather
+            than store a reference to a nonexistent product.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: RESOURCE_NOT_FOUND
+                  message: Product not found
+                  details: {}
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+components:
+  securitySchemes:
+    internalKey:
+      type: apiKey
+      in: header
+      name: X-Internal-Key
+      description: >
+        Shared internal API key; must match the INTERNAL_API_KEY environment
+        variable every service receives (ICD §4.4; SDD §4.5.2; Auth Service
+        ICD §4.3). Required on /internal paths only, and the only credential
+        PCAT-INT-01 accepts (key-only). Missing or mismatched key returns 401
+        UNAUTHORIZED.
+
+  responses:
+    RateLimited:
+      description: >
+        RATE_LIMITED. The client's source IP exceeded the API Gateway's
+        request budget: one fixed-window budget per source IP, shared across
+        all routed public endpoints of all services (RATE_LIMIT_MAX requests,
+        default 100, per RATE_LIMIT_WINDOW_MS, default 60000 ms). Applies to
+        every public endpoint routed through the Gateway, never to /internal
+        paths (ICD §6, Table 6-1, §8.4). Every Gateway-routed response,
+        successful or not, also carries RateLimit-Limit, RateLimit-Remaining,
+        and RateLimit-Reset.
+      headers:
+        Retry-After:
+          description: Seconds until the source IP's rate-limit window resets.
+          schema:
+            type: integer
+            minimum: 0
+        RateLimit-Limit:
+          description: Requests allowed per window for this source IP.
+          schema:
+            type: integer
+        RateLimit-Remaining:
+          description: Requests remaining in the current window (0 here).
+          schema:
+            type: integer
+        RateLimit-Reset:
+          description: Seconds until the current window resets.
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: RATE_LIMITED
+              message: Too many requests. Try again later.
+              details: {}
+    InternalError:
+      description: >
+        INTERNAL_ERROR. An unexpected server-side failure occurred; no
+        implementation detail is disclosed (ICD §6, Table 6-1). Applies to
+        every endpoint.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: INTERNAL_ERROR
+              message: An unexpected error occurred.
+              details: {}
+    ServiceUnavailable:
+      description: >
+        SERVICE_UNAVAILABLE. The database is temporarily unreachable; the
+        request made no change and may be retried (ICD §6, Table 6-1;
+        TC-INT-006). Applies to every endpoint.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: SERVICE_UNAVAILABLE
+              message: Service temporarily unavailable.
+              details: {}
+
+  parameters:
+    ProductIdPath:
+      name: productId
+      in: path
+      required: true
+      description: >
+        Product identifier (UUID v4). A value that is not a well-formed UUID
+        is treated as an unknown identifier and returns 404
+        RESOURCE_NOT_FOUND (ICD §8.3), not 400.
+      schema:
+        type: string
+        format: uuid
+
+  schemas:
+    Uuid:
+      type: string
+      format: uuid
+      description: Identifier, UUID v4 string representation (ICD §4.1.1).
+      example: 3f6c2a9e-8b1d-4c7a-9e2f-5a1b6c7d8e90
+
+    Money:
+      type: string
+      pattern: '^[0-9]+\.[0-9]{2}$'
+      description: >
+        Monetary amount as a decimal string with exactly two fractional
+        digits, in the store's base currency (ICD §4.1.1 Monetary Format).
+      example: "4.99"
+
+    PriceBound:
+      type: string
+      pattern: '^\d+(\.\d{1,2})?$'
+      description: >
+        priceMin / priceMax query value (ICD PCAT-EXT-01): a non-negative
+        decimal with up to two fractional digits, e.g. "4", "4.5", "4.99".
+        Any other value returns 400 VALIDATION_ERROR.
+      example: "4.99"
+
+    Availability:
+      type: string
+      enum: [IN_STOCK, OUT_OF_STOCK]
+      description: IN_STOCK when the product's inventory count is greater than 0, otherwise OUT_OF_STOCK (Tables 5-1, 5-2).
+
+    ProductSummary:
+      type: object
+      description: >
+        Product Summary Representation (Table 5-1). Returned in the items
+        array of PCAT-EXT-01 and PCAT-EXT-05; a lightweight projection that
+        omits the full description and image list.
+      required: [id, sku, name, price, brand, primaryImageUrl, availability]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        sku:
+          type: string
+          description: Stock Keeping Unit, unique across the catalog.
+          example: FC-PRD-000123
+        name:
+          type: string
+          description: Product display name.
+          example: Organic Bananas
+        price:
+          $ref: '#/components/schemas/Money'
+        brand:
+          type: string
+          description: Manufacturer or store brand.
+          example: FreshCart Organics
+        primaryImageUrl:
+          type: string
+          nullable: true
+          description: >
+            URL of the product's image with the lowest sort_order (ties broken
+            by image id), or null if the product has no images (Tables 5-1,
+            5-4).
+          example: https://cdn.freshcart.example/img/000123-0.jpg
+        availability:
+          $ref: '#/components/schemas/Availability'
+
+    PaginationEnvelope:
+      type: object
+      description: Pagination Envelope (Table 5-5), wrapping the items array of PCAT-EXT-01 (FR-2.6, FR-2.7, FR-2.8).
+      required: [page, pageSize, totalItems, totalPages]
+      properties:
+        page:
+          type: integer
+          minimum: 1
+          description: The 1-based page number returned, echoing the request (or the default, 1).
+          example: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: The number of items per page returned, echoing the request (or the default, 20), never exceeding the maximum of 100.
+          example: 20
+        totalItems:
+          type: integer
+          minimum: 0
+          description: The total number of items matching the query and filters, across all pages.
+          example: 137
+        totalPages:
+          type: integer
+          minimum: 0
+          description: >
+            ceil(totalItems / pageSize); 0 when totalItems is 0. A request for
+            a page beyond totalPages (including page 1 when totalPages is 0)
+            returns 200 with an empty items array (Table 5-5).
+          example: 7
+
+    ProductSummaryPage:
+      description: PCAT-EXT-01 response, the pagination envelope (Table 5-5) with an items array of product summaries (Table 5-1).
+      allOf:
+        - $ref: '#/components/schemas/PaginationEnvelope'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              maxItems: 100
+              items:
+                $ref: '#/components/schemas/ProductSummary'
+
+    FeaturedProductList:
+      type: object
+      description: PCAT-EXT-05 response; not paginated.
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          description: At most `limit` featured products (default 10, maximum 50).
+          items:
+            $ref: '#/components/schemas/ProductSummary'
+
+    CategoryRef:
+      type: object
+      description: Embedded { id, name } reference to a category (Tables 5-2, 5-3).
+      required: [id, name]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+          description: Category display name.
+          example: Fruit
+
+    ProductImage:
+      type: object
+      description: >
+        Product image as returned by PCAT-EXT-02 (Table 5-4, product_images;
+        product_id is implied by the containing product and is not returned).
+      required: [id, url, sortOrder]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        url:
+          type: string
+          description: Location of the image asset.
+          example: https://cdn.freshcart.example/img/000123-0.jpg
+        sortOrder:
+          type: integer
+          description: >
+            Display order (sort_order). The image with the lowest sortOrder
+            (ties broken by id) is the primary image used in summary
+            representations (Tables 5-1, 5-4).
+          example: 0
+
+    ProductDetail:
+      type: object
+      description: Product Detail Representation (Table 5-2), returned by PCAT-EXT-02 (FR-2.5).
+      required: [id, sku, name, description, price, brand, category, images, inventoryCount, availability]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        sku:
+          type: string
+          description: Stock Keeping Unit, unique across the catalog.
+          example: FC-PRD-000123
+        name:
+          type: string
+          description: Product display name.
+          example: Organic Bananas
+        description:
+          type: string
+          description: Full product description.
+          example: Fair-trade organic bananas, sold individually.
+        price:
+          $ref: '#/components/schemas/Money'
+        brand:
+          type: string
+          description: Manufacturer or store brand.
+          example: FreshCart Organics
+        category:
+          $ref: '#/components/schemas/CategoryRef'
+        images:
+          type: array
+          description: Zero or more images, ordered by sortOrder (Table 5-2; FR-2.5).
+          items:
+            $ref: '#/components/schemas/ProductImage'
+        inventoryCount:
+          type: integer
+          minimum: 0
+          description: >
+            Current on-hand inventory count. The ICD states no explicit bound;
+            minimum 0 follows from the inventory_count >= :quantity guard on
+            every decrement (ICD §4.5).
+          example: 42
+        availability:
+          $ref: '#/components/schemas/Availability'
+
+    CategorySummary:
+      type: object
+      description: >
+        Category at one level of the hierarchy, as returned by PCAT-EXT-03
+        (Table 5-3; parent_category_id is exposed as parentCategoryId).
+      required: [id, name, parentCategoryId, hasSubcategories]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+          description: Category display name.
+          example: Fruit
+        parentCategoryId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Parent category id; null for a top-level (root) category.
+        hasSubcategories:
+          type: boolean
+          description: Whether this category has at least one child category.
+
+    CategoryList:
+      type: object
+      description: PCAT-EXT-03 response.
+      required: [categories]
+      properties:
+        categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/CategorySummary'
+
+    CategoryDetail:
+      type: object
+      description: PCAT-EXT-04 response; a category (Table 5-3) with its immediate subcategories.
+      required: [id, name, parentCategoryId, subcategories]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+          description: Category display name.
+          example: Fruit
+        parentCategoryId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Parent category id; null for a top-level (root) category.
+        subcategories:
+          type: array
+          description: Immediate child categories (may be empty), ordered by name, then id.
+          items:
+            $ref: '#/components/schemas/CategoryRef'
+
+    InternalProduct:
+      type: object
+      description: PCAT-INT-01 response; the minimal fields an internal caller needs to add or adjust a line item.
+      required: [id, sku, name, price, inventoryCount, availability]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        sku:
+          type: string
+          description: Stock Keeping Unit, unique across the catalog.
+          example: FC-PRD-000123
+        name:
+          type: string
+          description: Current product display name (snapshotted by the caller).
+          example: Organic Bananas
+        price:
+          $ref: '#/components/schemas/Money'
+        inventoryCount:
+          type: integer
+          minimum: 0
+          description: Current on-hand inventory count, used to bound quantity adjustments (FR-3.3).
+          example: 42
+        availability:
+          $ref: '#/components/schemas/Availability'
+
+    ErrorCode:
+      type: string
+      description: >
+        Product Search Service error code catalog (Table 6-1). Status mapping:
+        VALIDATION_ERROR 400 (query parameter failed format or range
+        validation); UNAUTHORIZED 401 (internal endpoint request lacked a valid
+        X-Internal-Key); RESOURCE_NOT_FOUND 404 (product or category identifier
+        does not exist; a malformed path identifier is treated as nonexistent);
+        RATE_LIMITED 429 (the source IP's API Gateway request budget, shared
+        across all routed public endpoints, is exhausted); INTERNAL_ERROR 500 (unexpected
+        server-side failure, no implementation detail disclosed);
+        SERVICE_UNAVAILABLE 503 (database temporarily unreachable; the request
+        made no change and may be retried, TC-INT-006).
+      enum:
+        - VALIDATION_ERROR
+        - UNAUTHORIZED
+        - RESOURCE_NOT_FOUND
+        - RATE_LIMITED
+        - INTERNAL_ERROR
+        - SERVICE_UNAVAILABLE
+
+    ErrorResponse:
+      type: object
+      description: >
+        Uniform structured error envelope (ICD §6; SDD §5.4; NFR §3.6.1).
+        Internal implementation details (stack traces, raw database error
+        text) are never included in details. details is always present: for
+        400 VALIDATION_ERROR it is {parameter: <name of the offending query
+        parameter>}; for every other error it is empty ({}).
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details]
+          properties:
+            code:
+              $ref: '#/components/schemas/ErrorCode'
+            message:
+              type: string
+              description: Human-readable description.
+            details:
+              type: object
+              additionalProperties: true
+              description: >
+                Additional, non-sensitive error context: {parameter: <name>}
+                on 400 VALIDATION_ERROR, otherwise {}.
+              properties:
+                parameter:
+                  type: string
+                  description: The offending query parameter (400 VALIDATION_ERROR only).
+                  example: pageSize
+      example:
+        error:
+          code: VALIDATION_ERROR
+          message: pageSize must be between 1 and 100
+          details:
+            parameter: pageSize

@@ -5,6 +5,10 @@ import { dbUp } from '@ecommerce/shared/testing';
 
 import { createApp } from '../src/app.ts';
 
+// App wiring smoke tests: health endpoints are mounted and unknown routes 404.
+// Not traced to an STP v1.1 test case (docs/stp.md §13).
+
+// Checks /health and /ready are mounted. Not an STP v1.1 test case.
 describe('health endpoints', () => {
   // Behavior is covered in packages/shared; this only checks they're mounted.
   it('mounts GET /health', async () => {
@@ -22,10 +26,14 @@ describe('health endpoints', () => {
   });
 });
 
+// Checks an unknown route returns the 404 RESOURCE_NOT_FOUND envelope. Not an STP v1.1 test case.
 describe('unknown routes', () => {
-  it('returns 404', async () => {
+  it('returns the 404 RESOURCE_NOT_FOUND envelope', async () => {
     const res = await request(createApp(dbUp())).get('/nope');
 
     expect(res.status).toBe(404);
+    expect(res.body).toEqual({
+      error: { code: 'RESOURCE_NOT_FOUND', message: 'The requested resource does not exist.', details: {} },
+    });
   });
 });

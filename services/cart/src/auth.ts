@@ -1,54 +1,19 @@
-import jwt from 'jsonwebtoken';
-
-import { ApiError, verifyToken } from '@ecommerce/shared';
+// Cart Service credential configuration. No SRS functional requirement (SRS
+// v1.2 §3.6.3 security, docs/srs.md). Access tokens are verified by the shared
+// RS256 verifier with the Auth Service's public key (SDD v1.2 §4.5.2); internal
+// routes require the shared X-Internal-Key.
 
 export interface AuthConfig {
   /**
-   * The Auth Service's PEM-encoded RSA public key. When set, client access
-   * tokens must be RS256 tokens issued by the Auth Service, and jwtSecret is
-   * ignored.
+   * JWT_PUBLIC_KEY: the Auth Service's PEM public key, for verifying customer
+   * access tokens (Cart ICD §4). Any missing, invalid, or expired token on a
+   * request that sends one is 401 UNAUTHORIZED (SDD §5.4).
    */
-  jwtPublicKey?: string;
+  jwtPublicKey: string;
   /**
-   * HS256 secret for client access tokens, for development when there's no
-   * Auth Service key pair. With neither this nor jwtPublicKey, every
-   * Authorization header on /cart/* is rejected; guests still work.
+   * INTERNAL_API_KEY: the X-Internal-Key that callers of /internal/* must send
+   * (Cart ICD §5.4), and that this service sends to Product Search
+   * (PCAT-INT-01).
    */
-  jwtSecret?: string;
-  /**
-   * HS256 secret for service-to-service tokens (ICD §5.4, §9.4), both those
-   * Checkout sends to /internal/* and those this service sends to Product
-   * Search. Unset: every /internal/* request is rejected.
-   */
-  serviceJwtSecret?: string;
-}
-
-/** The `sub` of the only service allowed to call /internal/* (ICD §5.4). */
-export const INTERNAL_CALLERS: readonly string[] = ['checkout'];
-
-/** The `iss` claim on every access token the Auth Service issues. */
-export const AUTH_ISSUER = 'freshcart-auth-service';
-
-/**
- * The user ID (`sub`) of a valid client access token. With jwtPublicKey, the
- * token must be RS256, from the Auth Service, unexpired, and have token_type
- * "access" (so a refresh token is rejected even though it's signed with the
- * same key). Otherwise it must be HS256 signed with jwtSecret. Throws 401.
- */
-export function verifyAccessToken(token: string, auth: AuthConfig): string {
-  if (!auth.jwtPublicKey) return verifyToken(token, auth.jwtSecret);
-  try {
-    const payload = jwt.verify(token, auth.jwtPublicKey, { algorithms: ['RS256'], issuer: AUTH_ISSUER });
-    if (
-      typeof payload === 'object' &&
-      typeof payload.sub === 'string' &&
-      payload.sub !== '' &&
-      payload.token_type === 'access'
-    ) {
-      return payload.sub;
-    }
-  } catch {
-    // Falls through to the 401 below.
-  }
-  throw new ApiError(401, 'UNAUTHORIZED', 'Access token is invalid or expired');
+  internalApiKey: string;
 }

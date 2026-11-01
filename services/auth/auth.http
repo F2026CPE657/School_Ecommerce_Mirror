@@ -12,10 +12,13 @@
 #   auth: notification: {..."token":"..."}
 # Paste them into @verifyToken / @resetToken below.
 #
-# Without JWT_PRIVATE_KEY/JWT_PUBLIC_KEY set, the service makes new keys each
-# time it restarts (including on save), so re-send "login" after a restart.
+# The service needs JWT_PRIVATE_KEY, JWT_PUBLIC_KEY, and INTERNAL_API_KEY in
+# services/auth/.env (npm run keys:generate writes them). Copy INTERNAL_API_KEY
+# into @internalKey below for the internal lookup.
 
 @baseUrl = http://localhost:3001
+@internalKey = paste-INTERNAL_API_KEY-from-services/auth/.env
+@END
 @email = alice@example.com
 @password = Str0ng!Pw
 @newPassword = N3w!Passw0rd
@@ -123,14 +126,14 @@ Content-Type: application/json
 # Profile
 # ============================================================================
 
-### Get profile -> 200
+### Get profile -> 200 (403 EMAIL_NOT_VERIFIED until the email is verified with POST /auth/verify)
 GET {{baseUrl}}/auth/profile
 Authorization: Bearer {{accessToken}}
 
 ### Get profile with no token -> 401 UNAUTHORIZED
 GET {{baseUrl}}/auth/profile
 
-### Update profile -> 200 (omit a field to leave it unchanged; null clears contactPhone)
+### Update profile -> 200, the full profile (omit a field to leave it unchanged; null clears contactPhone; 403 EMAIL_NOT_VERIFIED until verified)
 PUT {{baseUrl}}/auth/profile
 Authorization: Bearer {{accessToken}}
 Content-Type: application/json
@@ -175,10 +178,12 @@ Content-Type: application/json
 }
 
 ### Internal lookup, as Checkout would call it -> 200 (no isDefault field)
-GET {{baseUrl}}/internal/addresses/{{addressId}}
+GET {{baseUrl}}/internal/auth/addresses/{{addressId}}
+X-Internal-Key: {{internalKey}}
 Authorization: Bearer {{accessToken}}
+@END
 
-### Delete the address -> 204 (send twice: 404 RESOURCE_NOT_FOUND)
+### Delete the address -> 204 (send twice: 403 FORBIDDEN, the same as for another user's address)
 DELETE {{baseUrl}}/auth/addresses/{{addressId}}
 Authorization: Bearer {{accessToken}}
 

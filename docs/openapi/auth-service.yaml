@@ -1,0 +1,1754 @@
+openapi: 3.0.3
+info:
+  title: FreshCart Auth Service API
+  version: "1.2.0"
+  description: >
+    REST interface for the FreshCart Auth Service: registration, email
+    verification, authentication, token refresh and logout, password reset,
+    profile management, and saved-address management.
+
+
+    This document is generated from the FreshCart Auth Service Interface Control
+    Document (ICD) v1.2 (docs/icd/auth-service.md), which remains the source of
+    truth for interface behavior, error semantics, and traceability to FreshCart
+    SRS v1.2, SDD v1.2, and STP v1.1. Where this file and the ICD disagree, the
+    ICD governs.
+
+
+    Endpoints under /internal are service-to-service interfaces (ICD §4.5). They
+    are not reachable through the API Gateway (the Gateway never routes
+    /internal/* paths, ICD §4.3) and are reachable only over the internal
+    container network, using the X-Internal-Key header plus the customer's
+    forwarded access token.
+
+
+    All error responses use the uniform envelope of ICD §6 (ErrorResponse).
+    Each error code maps to exactly one HTTP status (ICD Table 6-1). Per ICD
+    §6, 500 INTERNAL_ERROR and 503 SERVICE_UNAVAILABLE (database unreachable;
+    no change made, retryable) apply to every operation, and 429 RATE_LIMITED
+    applies to every public operation routed through the API Gateway.
+
+
+    Access-token failures on bearer-authenticated operations (ICD Table 6-1,
+    SDD §5.4): a missing token yields 401 UNAUTHORIZED, a malformed, wrongly
+    signed, or wrong-type token 401 TOKEN_INVALID, and an expired token 401
+    TOKEN_EXPIRED.
+
+
+    Request-body validation (ICD §4.1): string fields are trimmed before their
+    length and format checks (passwords and refresh tokens are taken as is).
+    A field-level 400 VALIDATION_ERROR always has the message "One or more
+    fields are invalid." and details of the form {"fields": {"<fieldName>":
+    "<problem>"}}, naming every failed field. A body that is not a JSON object
+    yields 400 VALIDATION_ERROR "The request body must be a JSON object.", and
+    an unparseable or over-16-KB body 400 VALIDATION_ERROR "The request body
+    could not be parsed as JSON.", both with details {} (AUTH-EXT-02 and
+    AUTH-EXT-07 answer 400 ONE_TIME_TOKEN_INVALID instead).
+
+
+    A still-valid access token whose account no longer exists (ICD §6): the
+    profile operations and adding an address return 401 UNAUTHORIZED, the
+    address list is empty, address update/delete and the internal lookup
+    return 403 FORBIDDEN, and logout returns 401 TOKEN_INVALID.
+  contact:
+    name: FreshCart Quality Assurance / Architecture Team
+  license:
+    name: Proprietary - FreshCart course project (CPE 657)
+    url: https://gitlab.ece.uah.edu/cpe657-f2026/e-commerce
+externalDocs:
+  description: FreshCart Auth Service ICD v1.2 (source of truth)
+  url: "../icd/auth-service.md"
+
+servers:
+  - url: http://localhost:8080
+    description: >
+      API Gateway (public entry point, integration environment, SDD §2.3,
+      §4.5.1). The Gateway routes /auth/* to the Auth Service (ICD §4.1) and
+      answers /internal/* with 404 RESOURCE_NOT_FOUND. It serves HTTPS (TLS
+      1.2+) only when TLS_CERT_PATH and TLS_KEY_PATH are set (use https://
+      then); otherwise plain HTTP, for development only. Production
+      deployments terminate TLS 1.2+ at the Gateway (ICD §7.1).
+  - url: http://localhost:3001
+    description: >
+      Auth Service reached directly on its own port, plain HTTP (SDD §2.3, ICD
+      §4.1): for development, and for /internal/* calls from other services
+      over the container network (inside a container the service listens on
+      port 3000, e.g. http://auth:3000).
+
+tags:
+  - name: Registration and Verification
+    description: Account registration and email verification (ICD AUTH-EXT-01, AUTH-EXT-02).
+  - name: Authentication and Sessions
+    description: Login, token refresh, and logout (ICD AUTH-EXT-03 to AUTH-EXT-05).
+  - name: Password Reset
+    description: Password-reset request and confirmation (ICD AUTH-EXT-06, AUTH-EXT-07).
+  - name: Profile and Addresses
+    description: Profile and saved-address management (ICD AUTH-EXT-08 to AUTH-EXT-13).
+  - name: Internal
+    description: >
+      Service-to-service interfaces (ICD §4.5), not exposed through the API
+      Gateway. Require the X-Internal-Key header and the customer's forwarded
+      access token (ICD §4.3).
+
+security: []
+
+paths:
+  /auth/register:
+    post:
+      tags: [Registration and Verification]
+      operationId: registerAccount
+      summary: Register Account
+      description: >
+        Registers a new guest user as a Registered Customer (ICD AUTH-EXT-01).
+        Validates that the email is well-formed and not already registered and
+        enforces the password-complexity policy (ICD Table 5-3) before
+        persisting the account in an unverified state. On success, the
+        Notification Component (ICD §4.4) dispatches an EMAIL_VERIFICATION
+        message containing a time-limited verification token.
+      x-interface-id: AUTH-EXT-01
+      x-traces-to:
+        - FR-1.1
+        - FR-1.2
+        - FR-1.3
+        - FR-1.4
+        - FR-1.5
+        - FR-1.6
+        - TC-ACC-001
+        - TC-ACC-002
+        - TC-ACC-003
+        - TC-ACC-004
+        - TC-ACC-005
+        - TC-ACC-006
+        - TC-ACC-007
+        - TC-ACC-008
+        - TC-ACC-009
+        - TC-ACC-010
+        - TC-ACC-011
+        - TC-ACC-012
+        - TC-ACC-013
+        - TC-ACC-014
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            example:
+              email: jane.doe@example.com
+              password: Gr0cery!Run
+              displayName: Jane Doe
+      responses:
+        '201':
+          description: Account created. The account is unverified until AUTH-EXT-02 succeeds.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegisterResponse'
+              example:
+                user:
+                  id: 3f6c2a9e-8b1d-4c57-9e2a-1d4b7f0c9a12
+                  email: jane.doe@example.com
+                  displayName: Jane Doe
+                  emailVerified: false
+                  contactPhone: null
+                  createdAt: "2026-09-14T18:30:00Z"
+        '400':
+          description: >
+            VALIDATION_ERROR - the body is not a JSON object; a required field
+            is missing, empty, or not a string; the email is malformed or longer
+            than 254 characters; the display name is longer than 100
+            characters; or the password fails the complexity policy (ICD Table
+            5-3). details.fields names every failed field; a password that
+            breaks several rules lists them all, separated by "; ".
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: One or more fields are invalid.
+                  details:
+                    fields:
+                      email: must be a valid email address
+                      password: must contain a numeral; must contain a symbol
+        '409':
+          description: >
+            EMAIL_ALREADY_EXISTS - the submitted email address is already
+            associated with an existing account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: EMAIL_ALREADY_EXISTS
+                  message: An account with that email already exists.
+                  details: {}
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /auth/verify:
+    post:
+      tags: [Registration and Verification]
+      operationId: verifyEmail
+      summary: Verify Email Address
+      description: >
+        Confirms a user's email address using the time-limited, single-use
+        verification token issued at registration (ICD AUTH-EXT-02). Sets
+        users.email_verified = true. Until this succeeds, AUTH-EXT-08 and
+        AUTH-EXT-09 return 403 EMAIL_NOT_VERIFIED (FR-1.6); login is still
+        permitted.
+      x-interface-id: AUTH-EXT-02
+      x-traces-to:
+        - FR-1.6
+        - TC-ACC-013
+        - TC-ACC-014
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyEmailRequest'
+            example:
+              token: 9b1f0c7e2d4a4e8f8c3b5a6d7e8f9a0b
+      responses:
+        '200':
+          description: Email verified.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerifyEmailResponse'
+              example:
+                verified: true
+                userId: 3f6c2a9e-8b1d-4c57-9e2a-1d4b7f0c9a12
+        '400':
+          description: >
+            ONE_TIME_TOKEN_INVALID - the token is missing, longer than 512
+            characters, malformed, unknown, or does not correspond to a pending
+            verification.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: ONE_TIME_TOKEN_INVALID
+                  message: The token is invalid or has been revoked.
+                  details: {}
+        '410':
+          description: >
+            ONE_TIME_TOKEN_EXPIRED - the token has expired or has already been
+            used (single-use enforcement).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: ONE_TIME_TOKEN_EXPIRED
+                  message: The token has expired or has already been used.
+                  details: {}
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /auth/login:
+    post:
+      tags: [Authentication and Sessions]
+      operationId: login
+      summary: Authenticate (Login)
+      description: >
+        Authenticates a Registered Customer by email and password and, on
+        success, issues a signed JWT access token and refresh token (ICD
+        AUTH-EXT-03, Tables 5-1 and 5-2). Consecutive failed attempts are
+        counted per account and per source IP; the account/source is locked or
+        throttled after three consecutive failures for a configurable cool-down
+        period. The failure response is identical whether the email or the
+        password was incorrect (FR-1.13). Success resets both failure counters;
+        failure increments both.
+      x-interface-id: AUTH-EXT-03
+      x-traces-to:
+        - FR-1.7
+        - FR-1.8
+        - FR-1.9
+        - FR-1.10
+        - FR-1.11
+        - FR-1.12
+        - FR-1.13
+        - FR-1.14
+        - TC-ACC-015
+        - TC-ACC-016
+        - TC-ACC-017
+        - TC-ACC-018
+        - TC-ACC-019
+        - TC-ACC-020
+        - TC-ACC-021
+        - TC-ACC-022
+        - TC-ACC-023
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              email: jane.doe@example.com
+              password: Gr0cery!Run
+      responses:
+        '200':
+          description: Authenticated; access and refresh tokens issued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+              example:
+                accessToken: eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIzZjZjMmE5ZSJ9.c2lnbmF0dXJl
+                refreshToken: eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl90eXBlIjoicmVmcmVzaCJ9.c2lnbmF0dXJl
+                tokenType: Bearer
+                expiresIn: 900
+                user:
+                  id: 3f6c2a9e-8b1d-4c57-9e2a-1d4b7f0c9a12
+                  email: jane.doe@example.com
+                  displayName: Jane Doe
+                  emailVerified: true
+                  contactPhone: null
+                  createdAt: "2026-09-14T18:30:00Z"
+        '400':
+          description: >
+            VALIDATION_ERROR - the request body is missing or is not a JSON
+            object; email or password is missing or not a string; the email is
+            empty (after trimming) or longer than 254 characters; or the
+            password is empty or longer than 256 characters. The email is not
+            format-checked here. A validation failure does not count as a
+            failed login.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: One or more fields are invalid.
+                  details:
+                    fields:
+                      password: is required
+        '401':
+          description: >
+            INVALID_CREDENTIALS - the email/password combination is invalid.
+            Never distinguishes an unknown email from an incorrect password.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INVALID_CREDENTIALS
+                  message: Invalid email or password.
+                  details: {}
+        '423':
+          description: >
+            ACCOUNT_LOCKED - three or more consecutive authentication failures
+            have been recorded for this account or source IP; retry is
+            throttled for a configurable cool-down period (ICD §7.4). While
+            the lock is active even the correct password is refused.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: ACCOUNT_LOCKED
+                  message: Too many failed login attempts. Try again later.
+                  details: {}
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /auth/refresh:
+    post:
+      tags: [Authentication and Sessions]
+      operationId: refreshAccessToken
+      summary: Refresh Access Token
+      description: >
+        Exchanges a valid, non-revoked refresh token for a new access token
+        without re-entering credentials (ICD AUTH-EXT-04). The refresh token
+        presented in the body is the credential. The presented refresh token
+        remains valid for subsequent refreshes until it expires or is revoked.
+      x-interface-id: AUTH-EXT-04
+      x-traces-to:
+        - FR-1.9
+        - FR-1.10
+        - FR-1.11
+        - TC-ACC-017
+        - TC-ACC-018
+        - TC-ACC-019
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+            example:
+              refreshToken: eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl90eXBlIjoicmVmcmVzaCJ9.c2lnbmF0dXJl
+      responses:
+        '200':
+          description: New access token issued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefreshResponse'
+              example:
+                accessToken: eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIzZjZjMmE5ZSJ9.c2lnbmF0dXJl
+                tokenType: Bearer
+                expiresIn: 900
+        '400':
+          $ref: '#/components/responses/RefreshTokenBodyInvalid'
+        '401':
+          description: >
+            TOKEN_INVALID - the refresh token is malformed, has an invalid
+            signature, or has been revoked (e.g., by logout).
+            TOKEN_EXPIRED - the refresh token's exp claim has passed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                tokenInvalid:
+                  summary: Refresh token malformed, bad signature, or revoked
+                  value:
+                    error:
+                      code: TOKEN_INVALID
+                      message: The token is invalid or has been revoked.
+                      details: {}
+                tokenExpired:
+                  summary: Refresh token expired
+                  value:
+                    error:
+                      code: TOKEN_EXPIRED
+                      message: The token has expired or has already been used.
+                      details: {}
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /auth/logout:
+    post:
+      tags: [Authentication and Sessions]
+      operationId: logout
+      summary: Logout
+      description: >
+        Invalidates the current session's refresh token so it can no longer be
+        used at AUTH-EXT-04 (ICD AUTH-EXT-05); marks its jti as revoked. The
+        presented access token remains valid until its own expiration; clients
+        are expected to discard it locally.
+      x-interface-id: AUTH-EXT-05
+      x-traces-to:
+        - FR-1.22
+        - TC-ACC-034
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutRequest'
+            example:
+              refreshToken: eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl90eXBlIjoicmVmcmVzaCJ9.c2lnbmF0dXJl
+      responses:
+        '204':
+          description: Logged out; refresh token revoked.
+        '400':
+          $ref: '#/components/responses/RefreshTokenBodyInvalid'
+        '401':
+          description: >
+            UNAUTHORIZED - no access token is presented (Authorization header
+            missing or not a Bearer credential).
+            TOKEN_INVALID - the access token is malformed, has an invalid
+            signature, or is not an access token (token_type not "access"); or
+            the refresh token is malformed, has an invalid signature, has been
+            revoked, or does not belong to the authenticated user. An expired
+            but otherwise valid refresh token is accepted and revoked.
+            TOKEN_EXPIRED - the access token's exp claim has passed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                unauthorized:
+                  summary: Access token missing
+                  value:
+                    error:
+                      code: UNAUTHORIZED
+                      message: A valid bearer access token is required.
+                      details: {}
+                accessTokenInvalid:
+                  summary: Access token malformed, bad signature, or wrong type
+                  value:
+                    error:
+                      code: TOKEN_INVALID
+                      message: The token is invalid or has been revoked.
+                      details: {}
+                accessTokenExpired:
+                  summary: Access token expired
+                  value:
+                    error:
+                      code: TOKEN_EXPIRED
+                      message: The token has expired or has already been used.
+                      details: {}
+                refreshTokenInvalid:
+                  summary: Refresh token invalid, revoked, or not owned by caller
+                  value:
+                    error:
+                      code: TOKEN_INVALID
+                      message: The token is invalid or has been revoked.
+                      details: {}
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /auth/password-reset/request:
+    post:
+      tags: [Password Reset]
+      operationId: requestPasswordReset
+      summary: Request Password Reset
+      description: >
+        Requests a password-reset email containing a time-limited, single-use
+        reset token (ICD AUTH-EXT-06). The response is identical whether or not
+        the email belongs to a registered account, preventing account
+        enumeration (ICD §7.4). If the account exists, the Notification
+        Component (ICD §4.4) dispatches a PASSWORD_RESET email.
+      x-interface-id: AUTH-EXT-06
+      x-traces-to:
+        - FR-1.17
+        - TC-ACC-028
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordResetRequest'
+            example:
+              email: jane.doe@example.com
+      responses:
+        '202':
+          description: Accepted. Identical response whether or not the account exists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+              example:
+                message: If an account with that email exists, a reset link has been sent.
+        '400':
+          description: >
+            VALIDATION_ERROR - the body is not a JSON object, or the email is
+            missing, empty, not a string, syntactically malformed, or longer
+            than 254 characters.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: One or more fields are invalid.
+                  details:
+                    fields:
+                      email: must be a valid email address
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /auth/password-reset/confirm:
+    post:
+      tags: [Password Reset]
+      operationId: confirmPasswordReset
+      summary: Confirm Password Reset
+      description: >
+        Sets a new password using a previously issued reset token (ICD
+        AUTH-EXT-07). The reset token in the body is the credential. On
+        success, updates users.password_hash and revokes all outstanding
+        refresh tokens for the account, forcing re-authentication on all
+        devices.
+      x-interface-id: AUTH-EXT-07
+      x-traces-to:
+        - FR-1.4
+        - FR-1.18
+        - TC-ACC-005
+        - TC-ACC-006
+        - TC-ACC-007
+        - TC-ACC-008
+        - TC-ACC-009
+        - TC-ACC-010
+        - TC-ACC-011
+        - TC-ACC-029
+        - TC-ACC-030
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordResetConfirmRequest'
+            example:
+              token: 4d2e6f8a0b1c4d3e9f7a5b6c8d0e1f2a
+              newPassword: N3w!Basket
+      responses:
+        '200':
+          description: Password reset; all outstanding refresh tokens revoked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+              example:
+                success: true
+        '400':
+          description: >
+            ONE_TIME_TOKEN_INVALID - the token is missing, longer than 512
+            characters, malformed, or unknown (an unreadable or non-object body
+            counts as a missing token).
+            VALIDATION_ERROR - newPassword is missing, empty, not a string, or
+            longer than 256 characters, or fails the complexity policy (ICD
+            Table 5-3); a policy failure leaves the token unused. Checks run in
+            this order: token shape (ONE_TIME_TOKEN_INVALID), newPassword
+            present (VALIDATION_ERROR), token lookup (400
+            ONE_TIME_TOKEN_INVALID / 410 ONE_TIME_TOKEN_EXPIRED), then the
+            complexity policy (VALIDATION_ERROR).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                tokenInvalid:
+                  summary: Reset token malformed or unknown
+                  value:
+                    error:
+                      code: ONE_TIME_TOKEN_INVALID
+                      message: The token is invalid or has been revoked.
+                      details: {}
+                validationError:
+                  summary: New password fails the complexity policy
+                  value:
+                    error:
+                      code: VALIDATION_ERROR
+                      message: One or more fields are invalid.
+                      details:
+                        fields:
+                          newPassword: must contain an uppercase letter; must contain a symbol
+        '410':
+          description: >
+            ONE_TIME_TOKEN_EXPIRED - the token has expired or has already been
+            used.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: ONE_TIME_TOKEN_EXPIRED
+                  message: The token has expired or has already been used.
+                  details: {}
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /auth/profile:
+    get:
+      tags: [Profile and Addresses]
+      operationId: getProfile
+      summary: Retrieve Profile
+      description: >
+        Returns the authenticated user's own profile (ICD AUTH-EXT-08). The
+        JWT Verification Middleware (ICD §4.3) enforces ownership by comparing
+        the token's sub claim to the owning user_id. users.email_verified is
+        checked at request time. A valid access token whose account no longer
+        exists yields 401 UNAUTHORIZED (ICD §6).
+      x-interface-id: AUTH-EXT-08
+      x-traces-to:
+        - FR-1.6
+        - FR-1.15
+        - TC-ACC-013
+        - TC-ACC-024
+        - TC-ACC-025
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Profile retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+              example:
+                id: 3f6c2a9e-8b1d-4c57-9e2a-1d4b7f0c9a12
+                email: jane.doe@example.com
+                displayName: Jane Doe
+                emailVerified: true
+                contactPhone: null
+                createdAt: "2026-09-14T18:30:00Z"
+        '401':
+          $ref: '#/components/responses/AccessTokenUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    put:
+      tags: [Profile and Addresses]
+      operationId: updateProfile
+      summary: Update Profile
+      description: >
+        Updates the authenticated user's display name and contact details (ICD
+        AUTH-EXT-09). Email address changes are out of scope for this endpoint.
+        Omitted fields are left unchanged; contactPhone null clears it. The
+        401/403 conditions are checked before the body is validated. A valid
+        access token whose account no longer exists yields 401 UNAUTHORIZED
+        (ICD §6).
+      x-interface-id: AUTH-EXT-09
+      x-traces-to:
+        - FR-1.6
+        - FR-1.15
+        - TC-ACC-013
+        - TC-ACC-024
+        - TC-ACC-025
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProfileRequest'
+            example:
+              displayName: Jane Q. Doe
+              contactPhone: "+1-256-555-0142"
+      responses:
+        '200':
+          description: Profile updated; returns the full profile in the same shape as AUTH-EXT-08.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+              example:
+                id: 3f6c2a9e-8b1d-4c57-9e2a-1d4b7f0c9a12
+                email: jane.doe@example.com
+                displayName: Jane Q. Doe
+                emailVerified: true
+                contactPhone: "+1-256-555-0142"
+                createdAt: "2026-09-14T18:30:00Z"
+        '400':
+          description: >
+            VALIDATION_ERROR - the body is not a JSON object, or a supplied
+            field fails validation (displayName empty, longer than 100
+            characters, or null; contactPhone empty, longer than 32 characters,
+            or not matching the phone format).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: One or more fields are invalid.
+                  details:
+                    fields:
+                      contactPhone: must be a phone number (digits, spaces, and + ( ) - .)
+        '401':
+          $ref: '#/components/responses/AccessTokenUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /auth/addresses:
+    get:
+      tags: [Profile and Addresses]
+      operationId: listAddresses
+      summary: List Saved Addresses
+      description: >
+        Returns all shipping addresses saved to the authenticated user's
+        profile (ICD AUTH-EXT-10), for profile management and as the
+        saved-address source used during checkout. The default address (if
+        any) comes first, then the others oldest first; an empty array when
+        there are none. Email verification is not required.
+      x-interface-id: AUTH-EXT-10
+      x-traces-to:
+        - FR-1.16
+        - FR-4.4
+        - TC-ACC-026
+        - TC-ACC-027
+        - TC-CHK-006
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Addresses retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AddressList'
+              example:
+                addresses:
+                  - id: 7a1e4c2b-9d3f-4b6a-8e5c-2f1d0a9b8c7d
+                    line1: 301 Sparkman Dr NW
+                    line2: null
+                    city: Huntsville
+                    region: AL
+                    postalCode: "35899"
+                    country: US
+                    isDefault: true
+        '401':
+          $ref: '#/components/responses/AccessTokenUnauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    post:
+      tags: [Profile and Addresses]
+      operationId: addAddress
+      summary: Add Saved Address
+      description: >
+        Creates a new saved shipping address for the authenticated user (ICD
+        AUTH-EXT-11). All required address fields must be present and
+        well-formed (FR-4.3). country is case-insensitive and stored
+        upper-case; postalCode is validated per destination country (ICD
+        Table 5-5). Making the address the default clears the default flag on
+        the user's other addresses.
+      x-interface-id: AUTH-EXT-11
+      x-traces-to:
+        - FR-1.16
+        - FR-4.3
+        - FR-4.4
+        - TC-ACC-026
+        - TC-ACC-027
+        - TC-CHK-005
+        - TC-CHK-006
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddressCreateRequest'
+            example:
+              line1: 301 Sparkman Dr NW
+              city: Huntsville
+              region: AL
+              postalCode: "35899"
+              country: US
+              isDefault: true
+      responses:
+        '201':
+          description: Address created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Address'
+              example:
+                id: 7a1e4c2b-9d3f-4b6a-8e5c-2f1d0a9b8c7d
+                line1: 301 Sparkman Dr NW
+                line2: null
+                city: Huntsville
+                region: AL
+                postalCode: "35899"
+                country: US
+                isDefault: true
+        '400':
+          description: >
+            VALIDATION_ERROR - the body is not a JSON object, or a required
+            address field is missing, null, empty, or too long, the country is
+            not an assigned ISO 3166-1 alpha-2 code, the postal code does not
+            match the country's format, or isDefault is not a boolean (ICD
+            Table 5-5).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: One or more fields are invalid.
+                  details:
+                    fields:
+                      city: is required
+                      country: must be an ISO 3166-1 alpha-2 code
+        '401':
+          $ref: '#/components/responses/AccessTokenUnauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /auth/addresses/{addressId}:
+    parameters:
+      - $ref: '#/components/parameters/AddressId'
+    put:
+      tags: [Profile and Addresses]
+      operationId: updateAddress
+      summary: Update Saved Address
+      description: >
+        Updates an existing saved address (ICD AUTH-EXT-12). The Auth Service
+        verifies that {addressId} exists and belongs to the authenticated user
+        before applying the update; if either check fails it returns 403
+        FORBIDDEN (never 404), per the IDOR control in ICD §7.2. The ownership
+        check comes before body validation. Only supplied fields change; when
+        country or postalCode is supplied, the postal code is validated against
+        the resulting country (supplied or stored).
+      x-interface-id: AUTH-EXT-12
+      x-traces-to:
+        - FR-1.16
+        - TC-ACC-026
+        - TC-ACC-027
+        - TC-SEC-006
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddressUpdateRequest'
+            example:
+              line2: Apt 4B
+              isDefault: false
+      responses:
+        '200':
+          description: Address updated; returns the updated address in the same shape as AUTH-EXT-11.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Address'
+              example:
+                id: 7a1e4c2b-9d3f-4b6a-8e5c-2f1d0a9b8c7d
+                line1: 301 Sparkman Dr NW
+                line2: Apt 4B
+                city: Huntsville
+                region: AL
+                postalCode: "35899"
+                country: US
+                isDefault: false
+        '400':
+          description: >
+            VALIDATION_ERROR - the body is not a JSON object, or a supplied
+            field is malformed (as for AUTH-EXT-11; a field other than line2 is
+            null; or the postal code does not match the resulting country's
+            format).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: One or more fields are invalid.
+                  details:
+                    fields:
+                      postalCode: is not a valid postal code for country US
+        '401':
+          $ref: '#/components/responses/AccessTokenUnauthorized'
+        '403':
+          $ref: '#/components/responses/AddressForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [Profile and Addresses]
+      operationId: deleteAddress
+      summary: Delete Saved Address
+      description: >
+        Deletes a saved address owned by the authenticated user (ICD
+        AUTH-EXT-13). The same ownership check as AUTH-EXT-12 applies: a
+        malformed, missing, or non-owned address returns 403 FORBIDDEN (never
+        404).
+      x-interface-id: AUTH-EXT-13
+      x-traces-to:
+        - FR-1.16
+        - TC-ACC-026
+        - TC-ACC-027
+        - TC-SEC-006
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Address deleted.
+        '401':
+          $ref: '#/components/responses/AccessTokenUnauthorized'
+        '403':
+          $ref: '#/components/responses/AddressForbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /internal/auth/addresses/{addressId}:
+    parameters:
+      - $ref: '#/components/parameters/AddressId'
+    get:
+      tags: [Internal]
+      operationId: internalGetAddress
+      summary: Retrieve Saved Address (Service-to-Service)
+      description: >
+        Not exposed through the API Gateway; reachable only over the internal
+        container network using plain HTTP (ICD §4.5, §7.1). Invoked by the
+        Checkout/Order Service to resolve a saved shipping address selected
+        during checkout (ICD AUTH-INT-01). The caller sends the shared secret
+        in X-Internal-Key (INTERNAL_API_KEY) and forwards the customer's own
+        access token in Authorization; the Auth Service verifies the token per
+        ICD §4.3 and applies its ownership check to the token's sub claim.
+        Returns the same address fields as AUTH-EXT-10/11 without isDefault.
+      x-interface-id: AUTH-INT-01
+      x-traces-to:
+        - FR-4.2
+        - FR-4.4
+        - TC-CHK-004
+        - TC-CHK-006
+      security:
+        - internalKey: []
+          bearerAuth: []
+      responses:
+        '200':
+          description: Address retrieved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalAddress'
+              example:
+                id: 7a1e4c2b-9d3f-4b6a-8e5c-2f1d0a9b8c7d
+                line1: 301 Sparkman Dr NW
+                line2: null
+                city: Huntsville
+                region: AL
+                postalCode: "35899"
+                country: US
+        '401':
+          description: >
+            UNAUTHORIZED - the X-Internal-Key header is missing or wrong
+            (checked first), or no access token is forwarded (Authorization
+            header missing or not a Bearer credential).
+            TOKEN_INVALID - the forwarded access token is malformed, has an
+            invalid signature, or is not an access token (token_type not
+            "access").
+            TOKEN_EXPIRED - the forwarded access token's exp claim has passed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                internalKeyMissing:
+                  summary: X-Internal-Key missing or wrong
+                  value:
+                    error:
+                      code: UNAUTHORIZED
+                      message: A valid X-Internal-Key header is required.
+                      details: {}
+                accessTokenMissing:
+                  summary: No access token forwarded
+                  value:
+                    error:
+                      code: UNAUTHORIZED
+                      message: A valid bearer access token is required.
+                      details: {}
+                tokenInvalid:
+                  summary: Forwarded access token malformed, bad signature, or wrong type
+                  value:
+                    error:
+                      code: TOKEN_INVALID
+                      message: The token is invalid or has been revoked.
+                      details: {}
+                tokenExpired:
+                  summary: Forwarded access token expired
+                  value:
+                    error:
+                      code: TOKEN_EXPIRED
+                      message: The token has expired or has already been used.
+                      details: {}
+        '403':
+          description: >
+            FORBIDDEN - no address with the given identifier is owned by the
+            user identified by the forwarded access token's sub claim. Returned
+            uniformly whether the identifier is malformed (not a UUID), the
+            address does not exist, or it belongs to another user, so the
+            response never discloses whether the address exists (ICD §7.2).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: You do not have access to this resource.
+                  details: {}
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >
+        Access token issued by the Auth Service at POST /auth/login or POST
+        /auth/refresh: an RS256-signed JWT (ICD §4.3) carrying the claims of
+        ICD Table 5-1 (token_type "access", iss "freshcart-auth-service"),
+        default lifetime 900 seconds. Sent as "Authorization: Bearer
+        <accessToken>". On internal routes this is the customer's token,
+        forwarded by the calling service. A refresh token (Table 5-2,
+        token_type "refresh") is rejected here.
+    internalKey:
+      type: apiKey
+      in: header
+      name: X-Internal-Key
+      description: >
+        Shared service-to-service secret matching the INTERNAL_API_KEY
+        environment variable supplied to every service (ICD §4.3, SDD §4.5.2).
+        Required only on /internal/* routes, which the API Gateway never
+        routes. A missing or wrong key yields 401 UNAUTHORIZED.
+
+  parameters:
+    AddressId:
+      name: addressId
+      in: path
+      required: true
+      description: >
+        Identifier of a saved address (UUID v4). A malformed (non-UUID) value
+        is not rejected with 400; it yields the same 403 FORBIDDEN as an
+        unknown or non-owned address (ICD §7.2).
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    AccessTokenUnauthorized:
+      description: >
+        UNAUTHORIZED - no access token is presented (Authorization header
+        missing or not a Bearer credential).
+        TOKEN_INVALID - the access token is malformed, has an invalid
+        signature, or is not an access token (token_type not "access").
+        TOKEN_EXPIRED - the access token's exp claim has passed (ICD Table
+        6-1, SDD §5.4).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            unauthorized:
+              summary: Access token missing
+              value:
+                error:
+                  code: UNAUTHORIZED
+                  message: A valid bearer access token is required.
+                  details: {}
+            tokenInvalid:
+              summary: Access token malformed, bad signature, or wrong type
+              value:
+                error:
+                  code: TOKEN_INVALID
+                  message: The token is invalid or has been revoked.
+                  details: {}
+            tokenExpired:
+              summary: Access token expired
+              value:
+                error:
+                  code: TOKEN_EXPIRED
+                  message: The token has expired or has already been used.
+                  details: {}
+    RefreshTokenBodyInvalid:
+      description: >
+        VALIDATION_ERROR - the request body is missing or is not a JSON
+        object, or refreshToken is missing or not a string.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: VALIDATION_ERROR
+              message: One or more fields are invalid.
+              details:
+                fields:
+                  refreshToken: is required
+    RateLimited:
+      description: >
+        RATE_LIMITED - the client's source IP has used up its request budget.
+        An API Gateway control: one fixed-window budget per source IP shared
+        across all routed public endpoints of all services, not per endpoint
+        (RATE_LIMIT_MAX, default 100 requests, per RATE_LIMIT_WINDOW_MS,
+        default 60000 ms). Applies to every public operation routed through
+        the Gateway; never returned by /internal/* operations (ICD §6, Table
+        6-1).
+      headers:
+        Retry-After:
+          description: Seconds until the source IP's window resets.
+          schema:
+            type: integer
+            minimum: 0
+        RateLimit-Limit:
+          description: The per-source-IP budget for the window (carried on every routed response).
+          schema:
+            type: integer
+        RateLimit-Remaining:
+          description: Requests left in the current window (carried on every routed response).
+          schema:
+            type: integer
+        RateLimit-Reset:
+          description: Seconds until the current window resets (carried on every routed response).
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: RATE_LIMITED
+              message: Too many requests. Try again later.
+              details: {}
+    InternalError:
+      description: >
+        INTERNAL_ERROR - an unexpected server-side failure occurred; no
+        implementation detail is disclosed (ICD §6, Table 6-1).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: INTERNAL_ERROR
+              message: An unexpected error occurred.
+              details: {}
+    ServiceUnavailable:
+      description: >
+        SERVICE_UNAVAILABLE - the database is temporarily unreachable; the
+        request made no change and may be retried (ICD §6, Table 6-1, STP
+        TC-INT-006).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: SERVICE_UNAVAILABLE
+              message: Service temporarily unavailable.
+              details: {}
+    EmailNotVerified:
+      description: >
+        EMAIL_NOT_VERIFIED - the account's email address has not yet been
+        verified through AUTH-EXT-02 (FR-1.6). users.email_verified is checked
+        at request time, so a token issued before verification does not need to
+        be refreshed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: EMAIL_NOT_VERIFIED
+              message: Verify your email address to access your profile.
+              details: {}
+    AddressForbidden:
+      description: >
+        FORBIDDEN - no address with the given identifier is owned by the
+        authenticated user. Returned uniformly whether the identifier is
+        malformed (not a UUID), the address does not exist, or it belongs to
+        another user, so the response never discloses whether the address
+        exists (ICD §7.2). The Auth Service never returns 404 for owner-scoped
+        resources.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: FORBIDDEN
+              message: You do not have access to this resource.
+              details: {}
+
+  schemas:
+    ErrorCode:
+      type: string
+      description: >
+        Auth Service error codes (ICD Table 6-1). Each code maps to exactly one
+        HTTP status: VALIDATION_ERROR 400, ONE_TIME_TOKEN_INVALID 400,
+        UNAUTHORIZED 401, INVALID_CREDENTIALS 401, TOKEN_INVALID 401,
+        TOKEN_EXPIRED 401, FORBIDDEN 403, EMAIL_NOT_VERIFIED 403,
+        EMAIL_ALREADY_EXISTS 409, ONE_TIME_TOKEN_EXPIRED 410, ACCOUNT_LOCKED
+        423, RATE_LIMITED 429, INTERNAL_ERROR 500, SERVICE_UNAVAILABLE 503.
+      enum:
+        - VALIDATION_ERROR
+        - ONE_TIME_TOKEN_INVALID
+        - UNAUTHORIZED
+        - INVALID_CREDENTIALS
+        - TOKEN_INVALID
+        - TOKEN_EXPIRED
+        - FORBIDDEN
+        - EMAIL_NOT_VERIFIED
+        - EMAIL_ALREADY_EXISTS
+        - ONE_TIME_TOKEN_EXPIRED
+        - ACCOUNT_LOCKED
+        - RATE_LIMITED
+        - INTERNAL_ERROR
+        - SERVICE_UNAVAILABLE
+
+    ErrorResponse:
+      type: object
+      description: >
+        Uniform structured error envelope (ICD §6, SDD §5.4). Internal
+        implementation details (stack traces, raw database error text) are
+        never included in details.
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details]
+          properties:
+            code:
+              $ref: '#/components/schemas/ErrorCode'
+            message:
+              type: string
+              description: Human-readable description.
+            details:
+              type: object
+              description: >
+                Additional structured context; always present, {} unless
+                stated otherwise. A field-level VALIDATION_ERROR uses exactly
+                one form, {"fields": {"<fieldName>": "<problem>"}}, naming
+                every failed field (ICD §4.1, §6).
+              properties:
+                fields:
+                  type: object
+                  description: VALIDATION_ERROR only - field name to the problem found.
+                  additionalProperties:
+                    type: string
+              additionalProperties: true
+
+    RegisterRequest:
+      type: object
+      required: [email, password, displayName]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+          description: >
+            Well-formed address (local@domain.tld, no whitespace); trimmed and
+            lower-cased before storage, so it must not already be registered in
+            any letter case.
+        password:
+          $ref: '#/components/schemas/Password'
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Trimmed before the length check.
+
+    Password:
+      type: string
+      format: password
+      minLength: 8
+      maxLength: 72
+      pattern: '^(?=.*[A-Z])(?=.*[a-z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{8,}$'
+      description: >
+        Password complexity policy (ICD Table 5-3, FR-1.4): minimum 8
+        characters; maximum 72 bytes measured as UTF-8 (a longer password is
+        rejected, never truncated); at least one uppercase letter, one
+        lowercase letter, one numeral, and one symbol; must not contain the
+        local part of the user's email address or the display name as a
+        substring (case-insensitive). The byte limit (maxLength here bounds
+        characters only) and the substring rule are enforced server-side and
+        cannot be fully expressed in this schema.
+
+    RegisterResponse:
+      type: object
+      required: [user]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+
+    VerifyEmailRequest:
+      type: object
+      required: [token]
+      properties:
+        token:
+          type: string
+          maxLength: 512
+          description: >
+            Opaque, single-use, time-limited verification token. A missing or
+            over-long (more than 512 characters) token yields 400
+            ONE_TIME_TOKEN_INVALID, not VALIDATION_ERROR.
+
+    VerifyEmailResponse:
+      type: object
+      required: [verified, userId]
+      properties:
+        verified:
+          type: boolean
+          enum: [true]
+        userId:
+          type: string
+          format: uuid
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          minLength: 1
+          maxLength: 254
+          description: >
+            Not format-checked; trimmed and lower-cased. Empty (after trimming)
+            or longer than 254 characters yields 400 VALIDATION_ERROR.
+        password:
+          type: string
+          format: password
+          minLength: 1
+          maxLength: 256
+          description: Taken as is (not trimmed); empty or longer than 256 characters yields 400 VALIDATION_ERROR.
+
+    LoginResponse:
+      type: object
+      required: [accessToken, refreshToken, tokenType, expiresIn, user]
+      properties:
+        accessToken:
+          type: string
+          description: RS256-signed JWT access token (ICD Table 5-1).
+        refreshToken:
+          type: string
+          description: RS256-signed JWT refresh token (ICD Table 5-2); default lifetime 604800 seconds.
+        tokenType:
+          type: string
+          enum: [Bearer]
+        expiresIn:
+          type: integer
+          description: Access-token lifetime in seconds; 900 by default, configurable.
+          example: 900
+        user:
+          $ref: '#/components/schemas/User'
+
+    RefreshRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+          description: JWT refresh token (ICD Table 5-2).
+
+    RefreshResponse:
+      type: object
+      required: [accessToken, tokenType, expiresIn]
+      properties:
+        accessToken:
+          type: string
+          description: RS256-signed JWT access token (ICD Table 5-1).
+        tokenType:
+          type: string
+          enum: [Bearer]
+        expiresIn:
+          type: integer
+          description: Access-token lifetime in seconds; 900 by default, configurable.
+          example: 900
+
+    LogoutRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+          description: The current session's JWT refresh token; must belong to the authenticated user.
+
+    PasswordResetRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+          description: Well-formed address; trimmed and lower-cased.
+
+    MessageResponse:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+
+    PasswordResetConfirmRequest:
+      type: object
+      required: [token, newPassword]
+      properties:
+        token:
+          type: string
+          maxLength: 512
+          description: >
+            Opaque, single-use, time-limited password-reset token. A missing or
+            over-long (more than 512 characters) token yields 400
+            ONE_TIME_TOKEN_INVALID, not VALIDATION_ERROR.
+        newPassword:
+          $ref: '#/components/schemas/Password'
+
+    SuccessResponse:
+      type: object
+      required: [success]
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+
+    User:
+      type: object
+      description: >
+        Full User representation (ICD Table 5-4, excluding password_hash),
+        returned by AUTH-EXT-08 and AUTH-EXT-09 and as the user object of
+        AUTH-EXT-01 and AUTH-EXT-03.
+      required: [id, email, displayName, emailVerified, contactPhone, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+          description: Stored lower-case.
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        emailVerified:
+          type: boolean
+          description: False until AUTH-EXT-02 succeeds (always false in the AUTH-EXT-01 response).
+        contactPhone:
+          type: string
+          nullable: true
+          description: Always present; null when no contact phone is set.
+        createdAt:
+          type: string
+          format: date-time
+          description: ISO-8601, UTC; set at registration and immutable.
+
+    UpdateProfileRequest:
+      type: object
+      description: >
+        Both fields optional; an omitted field is left unchanged. Email changes
+        are not accepted by this endpoint.
+      properties:
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Trimmed before the length check; may not be null.
+        contactPhone:
+          type: string
+          nullable: true
+          maxLength: 32
+          pattern: '^\+?[0-9][0-9 ()\-.]{2,31}$'
+          description: >
+            Contact phone (ICD Table 5-4). After trimming: at most 32
+            characters, an optional leading "+", then a digit, then at least
+            two more digits, spaces, parentheses, hyphens, or periods. Stored
+            as sent (trimmed), not normalized. null clears it; an empty string
+            is rejected.
+          example: "+1 (256) 555-0142"
+
+    Address:
+      type: object
+      description: Saved shipping address (ICD Table 5-5), as returned by AUTH-EXT-10, -11, -12.
+      required: [id, line1, line2, city, region, postalCode, country, isDefault]
+      properties:
+        id:
+          type: string
+          format: uuid
+        line1:
+          type: string
+        line2:
+          type: string
+          nullable: true
+          description: Always present; null when the address has no second line.
+        city:
+          type: string
+        region:
+          type: string
+          description: State or province.
+        postalCode:
+          type: string
+          description: Format validated per destination country.
+        country:
+          $ref: '#/components/schemas/CountryCode'
+        isDefault:
+          type: boolean
+          description: Address pre-selected during checkout when the user has more than one saved address.
+
+    AddressList:
+      type: object
+      required: [addresses]
+      properties:
+        addresses:
+          type: array
+          description: Default address first, then the others oldest first; empty when there are none.
+          items:
+            $ref: '#/components/schemas/Address'
+
+    InternalAddress:
+      type: object
+      description: Saved address returned by AUTH-INT-01 (Address without isDefault).
+      required: [id, line1, line2, city, region, postalCode, country]
+      properties:
+        id:
+          type: string
+          format: uuid
+        line1:
+          type: string
+        line2:
+          type: string
+          nullable: true
+          description: Always present; null when the address has no second line.
+        city:
+          type: string
+        region:
+          type: string
+          description: State or province.
+        postalCode:
+          type: string
+        country:
+          $ref: '#/components/schemas/CountryCode'
+
+    CountryCode:
+      type: string
+      description: ISO 3166-1 alpha-2 country code, as stored and returned (upper-case).
+      pattern: '^[A-Z]{2}$'
+      example: US
+
+    CountryCodeInput:
+      type: string
+      description: >
+        An assigned ISO 3166-1 alpha-2 country code, case-insensitive (e.g.
+        "us" is accepted and stored as "US"); surrounding whitespace is
+        ignored. Anything else yields 400 VALIDATION_ERROR "must be an ISO
+        3166-1 alpha-2 code" (ICD Table 5-5).
+      pattern: '^\s*[A-Za-z]{2}\s*$'
+      example: US
+
+    PostalCode:
+      type: string
+      minLength: 1
+      maxLength: 20
+      description: >
+        Trimmed; at most 20 characters, and well-formed for the address's
+        country (ICD Table 5-5): US ^\d{5}(-\d{4})?$ (ZIP or ZIP+4); CA
+        A1A 1A1 (space optional, case-insensitive); GB outward + inward code,
+        e.g. SW1A 1AA (space optional, case-insensitive); any other country
+        ^[A-Za-z0-9 -]{3,10}$. Otherwise 400 VALIDATION_ERROR "is not a valid
+        postal code for country <CC>".
+      example: "35899"
+
+    AddressCreateRequest:
+      type: object
+      required: [line1, city, region, postalCode, country]
+      properties:
+        line1:
+          type: string
+          minLength: 1
+          maxLength: 200
+        line2:
+          type: string
+          nullable: true
+          maxLength: 200
+          description: Optional; null or an empty string is stored as null.
+        city:
+          type: string
+          minLength: 1
+          maxLength: 100
+        region:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: State or province.
+        postalCode:
+          $ref: '#/components/schemas/PostalCode'
+        country:
+          $ref: '#/components/schemas/CountryCodeInput'
+        isDefault:
+          type: boolean
+          default: false
+          description: true clears the default flag on the user's other addresses.
+
+    AddressUpdateRequest:
+      type: object
+      description: >
+        All fields optional; only supplied fields are updated, with the same
+        rules as AddressCreateRequest. Only line2 may be null (null or "" clears
+        it). When country or postalCode is supplied, the postal code is
+        validated against the resulting country (supplied or stored).
+      properties:
+        line1:
+          type: string
+          minLength: 1
+          maxLength: 200
+        line2:
+          type: string
+          nullable: true
+          maxLength: 200
+        city:
+          type: string
+          minLength: 1
+          maxLength: 100
+        region:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: State or province.
+        postalCode:
+          $ref: '#/components/schemas/PostalCode'
+        country:
+          $ref: '#/components/schemas/CountryCodeInput'
+        isDefault:
+          type: boolean
+          description: true clears the default flag on the user's other addresses.

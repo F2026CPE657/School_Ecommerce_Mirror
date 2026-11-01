@@ -65,36 +65,39 @@ require_cluster() {
   fi
 }
 
-# Creates the namespace and the two Secrets every deployment needs, the first
-# time each script runs on a cluster. They're never committed: the values are
-# random and live only in the cluster, so down.sh deletes them with it.
-#   database-credentials  PGPASSWORD (Postgres sets it on its first boot)
-#   app-secrets           JWT_PRIVATE_KEY + JWT_PUBLIC_KEY (the Auth Service's
-#                         RS256 signing pair), SERVICE_JWT_SECRET
-# Any of these that is set in the environment is used instead of a random one
-# (both JWT keys or neither). An existing Secret is left alone, since
-# replacing PGPASSWORD wouldn't change the password Postgres already has.
+# Creates the namespace and the cluster's secrets, generating any that don't
+# exist yet. Nothing secret is committed to git (SDD v1.2 §2.3, §4.5.2):
+#   database-credentials  PGPASSWORD for Postgres and every service
+#   service-keys          JWT_PUBLIC_KEY + INTERNAL_API_KEY (auth, product-search,
+#                         cart, checkout)
+#   auth-signing-key      JWT_PRIVATE_KEY (auth only, so the signing key exists
+#                         only in the Auth container; TC-SEC-001)
+# Any of PGPASSWORD, JWT_PRIVATE_KEY + JWT_PUBLIC_KEY (both or neither), or
+# INTERNAL_API_KEY set in the environment is used instead of a random value.
+# Existing secrets are kept, since the database volume and issued tokens
+# depend on them; down.sh deletes the cluster and the secrets with it. To
+# rotate the keys: kubectl delete secret service-keys auth-signing-key -n
+# ecommerce, then re-run up.sh.
 ensure_secrets() {
   kubectl --context "$KUBE_CONTEXT" apply -f "$K8S_DIR/base/namespace.yaml" >/dev/null
 
   if ! k get secret database-credentials >/dev/null 2>&1; then
     echo "==> Creating the 'database-credentials' secret."
-    create_secret database-credentials \
-      PGPASSWORD "${PGPASSWORD:-$(openssl rand -hex 24)}"
+    create_secret database-credentials       PGPASSWORD "${PGPASSWORD:-$(openssl rand -hex 24)}"
   fi
 
-  if ! k get secret app-secrets >/dev/null 2>&1; then
-    echo "==> Creating the 'app-secrets' secret."
+  if ! k get secret service-keys >/dev/null 2>&1 || ! k get secret auth-signing-key >/dev/null 2>&1; then
+    echo "==> Creating the 'service-keys' and 'auth-signing-key' secrets."
     local private_key="${JWT_PRIVATE_KEY:-}" public_key="${JWT_PUBLIC_KEY:-}"
     if [ -z "$private_key" ] || [ -z "$public_key" ]; then
       # The same kind of pair as npm run keys:generate: PKCS#8 + SPKI PEM.
       private_key="$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null)"
       public_key="$(printf '%s\n' "$private_key" | openssl pkey -pubout)"
     fi
-    create_secret app-secrets \
-      JWT_PRIVATE_KEY "$private_key" \
-      JWT_PUBLIC_KEY "$public_key" \
-      SERVICE_JWT_SECRET "${SERVICE_JWT_SECRET:-$(openssl rand -hex 32)}"
+    # Replace both together, so the public key always matches the private one.
+    k delete secret service-keys auth-signing-key --ignore-not-found >/dev/null
+    create_secret auth-signing-key JWT_PRIVATE_KEY "$private_key"
+    create_secret service-keys       JWT_PUBLIC_KEY "$public_key"       INTERNAL_API_KEY "${INTERNAL_API_KEY:-$(openssl rand -hex 32)}"
   fi
 }
 
@@ -112,17 +115,27 @@ create_secret() {
   } | k create -f - >/dev/null
 }
 
+# The services that own a database schema (SDD v1.2 §2.3) and create it with
+# their own migrations when they start.
+SCHEMA_SERVICES=(auth product-search cart checkout)
+
 # Empties the database and re-runs .devcontainer/initdb.sql (the copy in the
-# repo, so edits apply without rebuilding the database image). Drops the
-# schema rather than the database so the services' open connections survive.
-# Runs as one transaction: on any error, nothing changes.
+# repo, so edits apply without rebuilding the database image): drops every
+# service's schema (auth, search, cart, checkout, with their
+# schema_migrations) and public, which holds only extensions. Drops schemas
+# rather than the database so the services' open connections survive. Runs
+# as one transaction: on any error, nothing changes. Then restarts the
+# schema-owning services, which re-apply their migrations (tables and the
+# sample catalog) at startup; `kubectl rollout status` waits for them.
 reset_database() {
   { echo 'SET client_min_messages = warning;'
+    echo 'DROP SCHEMA IF EXISTS auth, search, cart, checkout CASCADE;'
     echo 'DROP SCHEMA public CASCADE;'
     echo 'CREATE SCHEMA public;'
     cat "$REPO_ROOT/.devcontainer/initdb.sql"
   } | k exec -i postgres-0 -- sh -c \
       'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -q --single-transaction -f -'
+  k rollout restart deployment "${SCHEMA_SERVICES[@]}" >/dev/null
 }
 
 # Prints the pods, then the gateway's view of every service. Returns non-zero

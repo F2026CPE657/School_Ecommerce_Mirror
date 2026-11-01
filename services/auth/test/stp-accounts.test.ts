@@ -5,18 +5,24 @@ import { ISSUER } from '../src/app.ts';
 
 import { addressBody, PASSWORD, testKeys, uniqueEmail, uniqueIp, useAuthHarness } from './harness.ts';
 
-// Automated tests for STP §13.1 "User Account Management" (docs/Claude STP.pdf),
-// the TC-ACC cases the Auth Service implements. Each describe block is named
-// after, and commented with, the STP test case it verifies.
+// Automated tests for STP v1.1 §13.1 "User Account Management" (docs/stp.md),
+// the TC-ACC cases the Auth Service implements (TC-ACC-001..030 and
+// TC-ACC-034). Each describe block is named after, and commented with, the
+// STP test case(s) it verifies.
 //
-// Not here, because they belong to other services: TC-ACC-017 (cart
-// persistence, Cart Service) and TC-ACC-018/019 (order history,
-// Checkout/Order Service).
+// Elsewhere in this service: TC-ACC-016's full claim set and TC-ACC-018/019
+// (token lifetimes) are in stp-security.test.ts (TC-INT-005 block),
+// TC-ACC-025 in its TC-REL-001 block, and TC-ACC-027 in its TC-SEC-006 block.
+// Some negative halves (unknown or malformed one-time tokens, reset enumeration, reset
+// revocation, logout of another user's token) are in beyond-stp.test.ts.
+// Not here, because they belong to the Checkout Service: TC-ACC-031..033
+// (order history).
 
 const t = useAuthHarness();
 
-// STP TC-ACC-001 (FR-1.1): Verify a guest user can register a new account by
-// supplying email, password, and display name.
+// STP TC-ACC-001 (FR-1.1): Verify a guest user can register by supplying
+// email, password, and display name, and that the account is created
+// unverified (201, emailVerified = false).
 describe('TC-ACC-001: register a new account', () => {
   it('creates the account and returns it, without any password data', async () => {
     const email = uniqueEmail();
@@ -52,8 +58,10 @@ describe('TC-ACC-001: register a new account', () => {
   });
 });
 
-// STP TC-ACC-002 (FR-1.1): Verify registration is rejected when a required
-// field (email, password, or display name) is missing.
+// STP TC-ACC-002 (FR-1.1): Verify registration is rejected with 400
+// VALIDATION_ERROR when email, password, or display name is missing, or the
+// display name is outside 1-100 characters. (partial: missing fields and a
+// blank display name; the 100-character upper bound is not tested)
 describe('TC-ACC-002: registration rejects missing required fields', () => {
   it.each(['email', 'password', 'displayName'])('rejects a request without %s', async (field) => {
     const body: Record<string, string> = { email: uniqueEmail(), password: PASSWORD, displayName: 'Casey' };
@@ -83,8 +91,8 @@ describe('TC-ACC-002: registration rejects missing required fields', () => {
   });
 });
 
-// STP TC-ACC-003 (FR-1.2): Verify the system rejects syntactically malformed
-// email addresses at registration.
+// STP TC-ACC-003 (FR-1.2): Verify syntactically malformed email addresses are
+// rejected at registration with 400 VALIDATION_ERROR.
 describe('TC-ACC-003: registration rejects malformed email addresses', () => {
   it.each(['plainaddress', '@example.com', 'no-at.example.com', 'user@nodot', 'two@@example.com', 'has space@example.com', 'user@'])(
     'rejects %j',
@@ -100,8 +108,8 @@ describe('TC-ACC-003: registration rejects malformed email addresses', () => {
   );
 });
 
-// STP TC-ACC-004 (FR-1.3): Verify registration is rejected when the submitted
-// email is already associated with an existing account.
+// STP TC-ACC-004 (FR-1.3): Verify registration with an email already on file
+// is rejected with 409 EMAIL_ALREADY_EXISTS.
 describe('TC-ACC-004: registration rejects an email already on file', () => {
   it('returns 409 EMAIL_ALREADY_EXISTS', async () => {
     const user = await t.register();
@@ -127,13 +135,18 @@ describe('TC-ACC-004: registration rejects an email already on file', () => {
   });
 });
 
-// STP TC-ACC-005 (FR-1.4): Verify password-complexity rules are enforced
-// (length >= 8, upper/lower case, number, symbol, and rejection of passwords
-// containing the user's email or display name).
-describe('TC-ACC-005: password complexity rules', () => {
+// STP TC-ACC-005..011 (FR-1.4): the password policy (Auth ICD Table 5-3),
+// applied at registration. Each it below names the case it verifies.
+describe('TC-ACC-005..011: password complexity rules', () => {
   const register = (password: string, displayName = 'Test User', email = uniqueEmail()) =>
     t.call('post', '/auth/register', { body: { email, password, displayName } });
 
+  // STP TC-ACC-005 (FR-1.4): minimum length: a 7-character password is
+  // rejected. (partial: the 8-character acceptance is the next it)
+  // STP TC-ACC-006 (FR-1.4): a password with no uppercase letter is rejected.
+  // STP TC-ACC-007 (FR-1.4): a password with no lowercase letter is rejected.
+  // STP TC-ACC-008 (FR-1.4): a password with no numeral is rejected.
+  // STP TC-ACC-009 (FR-1.4): a password with no symbol is rejected.
   it.each([
     ['7 characters (one under the minimum)', 'Ab1!xyz', 'must be at least 8 characters'],
     ['no uppercase letter', 'ab1!xyzw', 'must contain an uppercase letter'],
@@ -148,10 +161,15 @@ describe('TC-ACC-005: password complexity rules', () => {
     expect(res.body.error.details.fields.password).toContain(problem);
   });
 
+  // STP TC-ACC-005 (FR-1.4): minimum length: an otherwise valid 8-character
+  // password is accepted.
   it('accepts exactly 8 characters meeting every rule (boundary)', async () => {
     expect((await register('Ab1!xyzw')).status).toBe(201);
   });
 
+  // STP TC-ACC-010 (FR-1.4): a password containing the local part of the
+  // user's email address (before the @) is rejected, including when the case
+  // differs.
   it("rejects a password containing the email's local part, ignoring case", async () => {
     const email = uniqueEmail();
     const localPart = email.split('@')[0]!;
@@ -162,6 +180,8 @@ describe('TC-ACC-005: password complexity rules', () => {
     expect(res.body.error.details.fields.password).toContain('must not contain your email address');
   });
 
+  // STP TC-ACC-011 (FR-1.4): a password containing the user's display name is
+  // rejected, including when the case differs.
   it('rejects a password containing the display name, ignoring case', async () => {
     const res = await register('Pw1!CASEYxx', 'Casey');
 
@@ -169,6 +189,7 @@ describe('TC-ACC-005: password complexity rules', () => {
     expect(res.body.error.details.fields.password).toContain('must not contain your display name');
   });
 
+  // Every broken rule is reported at once. Not an STP v1.1 test case.
   it('lists every rule a password breaks', async () => {
     const res = await register('abc');
 
@@ -181,9 +202,10 @@ describe('TC-ACC-005: password complexity rules', () => {
   });
 });
 
-// STP TC-ACC-006 (FR-1.5): Verify a verification email is sent to the provided
-// address immediately after successful registration.
-describe('TC-ACC-006: verification email sent on registration', () => {
+// STP TC-ACC-012 (FR-1.5): Verify a verification email carrying a
+// time-limited token is dispatched to the registered address after successful
+// registration (recorded by the email stub).
+describe('TC-ACC-012: verification email sent on registration', () => {
   it('hands an EMAIL_VERIFICATION notification to the Notification Component', async () => {
     const before = Date.now();
     const user = await t.register({ displayName: 'Casey Jones' });
@@ -210,42 +232,60 @@ describe('TC-ACC-006: verification email sent on registration', () => {
   });
 });
 
-// STP TC-ACC-007 (FR-1.6): Verify an unverified account is denied full account
-// privileges until the email address is verified.
-//
-// The Auth Service's part of this is reporting verification status: the
-// email_verified claim, which the services that grant privileges (e.g.
-// Checkout) check locally. Those services' own tests cover the denial itself.
-describe('TC-ACC-007: unverified accounts are marked until verified', () => {
-  it('marks the account and its tokens unverified before verification', async () => {
+// STP TC-ACC-013 (FR-1.6): Verify that until POST /auth/verify succeeds,
+// GET /auth/profile and PUT /auth/profile return 403 EMAIL_NOT_VERIFIED for the
+// account, and that after verification both succeed and emailVerified is
+// true.
+describe('TC-ACC-013: the profile is unavailable until the email is verified', () => {
+  const notVerified = { error: { code: 'EMAIL_NOT_VERIFIED', message: expect.any(String), details: {} } };
+
+  it('denies GET and PUT /auth/profile with 403 EMAIL_NOT_VERIFIED and changes nothing', async () => {
     const user = await t.register();
     const { accessToken } = await t.login(user);
-
     expect(jwt.decode(accessToken)).toMatchObject({ email_verified: false });
-    const profile = await t.call('get', '/auth/profile', { token: accessToken });
-    expect(profile.body.emailVerified).toBe(false);
+
+    const read = await t.call('get', '/auth/profile', { token: accessToken });
+    const update = await t.call('put', '/auth/profile', { token: accessToken, body: { displayName: 'Changed' } });
+    // Checked before the body: an invalid body is still 403.
+    const invalid = await t.call('put', '/auth/profile', { token: accessToken, body: { displayName: '' } });
+
+    for (const res of [read, update, invalid]) {
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual(notVerified);
+    }
+    const { rows } = await t.db.query('SELECT display_name FROM auth.users WHERE id = $1', [user.id]);
+    expect(rows).toEqual([{ display_name: user.displayName }]);
   });
 
-  it('marks the account and newly issued tokens verified afterwards', async () => {
+  it('allows both once verified, even with an access token issued before verification', async () => {
     const user = await t.register();
-    const { refreshToken } = await t.login(user);
+    const { accessToken, refreshToken } = await t.login(user);
 
     const res = await t.call('post', '/auth/verify', { body: { token: user.verificationToken } });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ verified: true, userId: user.id });
 
+    // users.email_verified is read at request time (Auth ICD AUTH-EXT-08/09).
+    const read = await t.call('get', '/auth/profile', { token: accessToken });
+    expect(read.status).toBe(200);
+    expect(read.body.emailVerified).toBe(true);
+    const update = await t.call('put', '/auth/profile', { token: accessToken, body: { displayName: 'Changed' } });
+    expect(update.status).toBe(200);
+    expect(update.body).toMatchObject({ displayName: 'Changed', emailVerified: true });
+
+    // Newly issued tokens carry the verified claim.
     const refreshed = await t.call('post', '/auth/refresh', { body: { refreshToken } });
     expect(jwt.decode(refreshed.body.accessToken)).toMatchObject({ email_verified: true });
-    const { accessToken } = await t.login(user);
-    expect(jwt.decode(accessToken)).toMatchObject({ email_verified: true });
-    const profile = await t.call('get', '/auth/profile', { token: accessToken });
-    expect(profile.body.emailVerified).toBe(true);
+    const again = await t.login(user);
+    expect(jwt.decode(again.accessToken)).toMatchObject({ email_verified: true });
   });
 });
 
-// STP TC-ACC-008 (FR-1.6): Verify an expired or previously used verification
-// link/code is rejected.
-describe('TC-ACC-008: expired or used verification tokens are rejected', () => {
+// STP TC-ACC-014 (FR-1.6): Verify an expired or already-used verification
+// token returns 410 ONE_TIME_TOKEN_EXPIRED and a malformed or unknown token
+// returns 400 ONE_TIME_TOKEN_INVALID. (partial: expired and used tokens; the
+// malformed and unknown half is in beyond-stp.test.ts)
+describe('TC-ACC-014: expired or used verification tokens are rejected', () => {
   it('rejects a token that was already used', async () => {
     const user = await t.register();
     await t.call('post', '/auth/verify', { body: { token: user.verificationToken } });
@@ -253,7 +293,7 @@ describe('TC-ACC-008: expired or used verification tokens are rejected', () => {
     const res = await t.call('post', '/auth/verify', { body: { token: user.verificationToken } });
 
     expect(res.status).toBe(410);
-    expect(res.body.error.code).toBe('TOKEN_EXPIRED');
+    expect(res.body.error.code).toBe('ONE_TIME_TOKEN_EXPIRED');
   });
 
   it('rejects an expired token and leaves the account unverified', async () => {
@@ -266,7 +306,7 @@ describe('TC-ACC-008: expired or used verification tokens are rejected', () => {
     const res = await t.call('post', '/auth/verify', { body: { token: user.verificationToken } });
 
     expect(res.status).toBe(410);
-    expect(res.body.error.code).toBe('TOKEN_EXPIRED');
+    expect(res.body.error.code).toBe('ONE_TIME_TOKEN_EXPIRED');
     const { rows } = await t.db.query('SELECT email_verified FROM auth.users WHERE id = $1', [user.id]);
     expect(rows).toEqual([{ email_verified: false }]);
   });
@@ -283,9 +323,13 @@ describe('TC-ACC-008: expired or used verification tokens are rejected', () => {
   });
 });
 
-// STP TC-ACC-009 (FR-1.7): Verify authentication with valid email/password
-// issues a correctly signed JWT access token.
-describe('TC-ACC-009: login issues a correctly signed access token', () => {
+// STP TC-ACC-015 (FR-1.7), TC-ACC-016 (FR-1.8): login with valid credentials
+// and the access token it issues. Each it below names the case it verifies.
+describe('TC-ACC-015, TC-ACC-016: login issues a correctly signed access token', () => {
+  // STP TC-ACC-015 (FR-1.7): Verify a registered user can authenticate with a
+  // valid email and password (200 OK).
+  // STP TC-ACC-017 (FR-1.9): a refresh token is issued at login. (partial: the
+  // refresh itself is the TC-ACC-017 block below)
   it('returns a token pair and the user', async () => {
     const user = await t.register();
 
@@ -301,6 +345,10 @@ describe('TC-ACC-009: login issues a correctly signed access token', () => {
     });
   });
 
+  // STP TC-ACC-016 (FR-1.8): Verify successful authentication issues an
+  // RS256-signed access token whose claims match Auth ICD Table 5-1.
+  // (partial: RS256 signature, sub, email, token_type, iss; the exact claim
+  // set is checked in stp-security.test.ts, TC-INT-005 block)
   it("signs the access token with RS256, verifiable with the Auth Service's public key", async () => {
     const user = await t.register();
     const { accessToken } = await t.login(user);
@@ -311,6 +359,7 @@ describe('TC-ACC-009: login issues a correctly signed access token', () => {
     expect(jwt.decode(accessToken, { complete: true })?.header.alg).toBe('RS256');
   });
 
+  // STP TC-ACC-015 (FR-1.7): login succeeds with the email in any case.
   it('accepts the email in any case', async () => {
     const user = await t.register();
 
@@ -320,11 +369,13 @@ describe('TC-ACC-009: login issues a correctly signed access token', () => {
   });
 });
 
-// STP TC-ACC-010 (FR-1.8): Verify a refresh token can be used to obtain a new
-// access token without re-entering credentials.
-describe('TC-ACC-010: refresh token obtains a new access token', () => {
+// STP TC-ACC-017 (FR-1.9): Verify a refresh token is issued at login and that
+// POST /auth/refresh returns a new access token without re-entering
+// credentials.
+describe('TC-ACC-017: refresh token obtains a new access token', () => {
   it('issues a new, working access token from the refresh token alone', async () => {
     const user = await t.register();
+    await t.verify(user);
     const { accessToken, refreshToken } = await t.login(user);
 
     const res = await t.call('post', '/auth/refresh', { body: { refreshToken } });
@@ -346,9 +397,9 @@ describe('TC-ACC-010: refresh token obtains a new access token', () => {
   });
 });
 
-// STP TC-ACC-011 (FR-1.9): Verify authentication attempts with invalid
-// credentials are rejected.
-describe('TC-ACC-011: invalid credentials are rejected', () => {
+// STP TC-ACC-020 (FR-1.12): Verify authentication is rejected with 401
+// INVALID_CREDENTIALS for a wrong password and for an unknown email.
+describe('TC-ACC-020: invalid credentials are rejected', () => {
   it('rejects a wrong password', async () => {
     const user = await t.register();
 
@@ -376,9 +427,11 @@ describe('TC-ACC-011: invalid credentials are rejected', () => {
   });
 });
 
-// STP TC-ACC-012 (FR-1.10): Verify the failed-login response does not disclose
-// whether the email or the password was incorrect.
-describe('TC-ACC-012: failed login does not disclose which field was wrong', () => {
+// STP TC-ACC-021 (FR-1.13): Verify the rejection for an unknown email and for
+// a wrong password are identical in status, error code, message, and body,
+// with no measurable timing difference. (partial: identical status and body;
+// timing is not measured)
+describe('TC-ACC-021: failed login does not disclose which field was wrong', () => {
   it('gives an identical response for a wrong password and an unknown email', async () => {
     const user = await t.register();
 
@@ -391,12 +444,15 @@ describe('TC-ACC-012: failed login does not disclose which field was wrong', () 
   });
 });
 
-// STP TC-ACC-013 (FR-1.11): Verify the account or source is locked or
-// throttled after three consecutive failed authentication attempts.
-describe('TC-ACC-013: lockout after three consecutive failures', () => {
+// STP TC-ACC-022, TC-ACC-023 (FR-1.14): per-account and per-IP lockout. Each
+// it below names the case it verifies.
+describe('TC-ACC-022, TC-ACC-023: lockout after three consecutive failures', () => {
   const login = (email: string, password: string, ip = uniqueIp()) =>
     t.call('post', '/auth/login', { body: { email, password }, ip });
 
+  // STP TC-ACC-022 (FR-1.14): Verify three consecutive failures against one
+  // account (from different source IPs) return 423 ACCOUNT_LOCKED and that the
+  // correct password is also refused during the cool-down.
   it('locks the account after three failures, even from different IPs', async () => {
     const user = await t.register();
     for (let i = 0; i < 3; i++) {
@@ -410,6 +466,9 @@ describe('TC-ACC-013: lockout after three consecutive failures', () => {
     expect(res.body.error.code).toBe('ACCOUNT_LOCKED');
   });
 
+  // STP TC-ACC-023 (FR-1.14): Verify three consecutive failures from one source
+  // IP (across different accounts) lock that IP only and that other IPs are
+  // unaffected.
   it('locks the source IP after three failures, even across different accounts', async () => {
     const ip = uniqueIp();
     for (let i = 0; i < 3; i++) {
@@ -422,6 +481,7 @@ describe('TC-ACC-013: lockout after three consecutive failures', () => {
     expect((await login(user.email, user.password)).status).toBe(200);
   });
 
+  // STP TC-ACC-022 (FR-1.14): two failures do not lock (boundary below three).
   it('does not lock after two failures', async () => {
     const user = await t.register();
     await login(user.email, 'Wr0ng!Pass');
@@ -430,6 +490,7 @@ describe('TC-ACC-013: lockout after three consecutive failures', () => {
     expect((await login(user.email, user.password)).status).toBe(200);
   });
 
+  // STP TC-ACC-023 (FR-1.14): a successful login resets the counters.
   it('counts only consecutive failures: a successful login resets the count', async () => {
     const user = await t.register();
     const ip = uniqueIp();
@@ -442,6 +503,7 @@ describe('TC-ACC-013: lockout after three consecutive failures', () => {
     expect((await login(user.email, user.password, ip)).status).toBe(200);
   });
 
+  // STP TC-ACC-022 (FR-1.14): login succeeds after the cool-down.
   it('unlocks once the lockout period has passed', async () => {
     const user = await t.register();
     for (let i = 0; i < 3; i++) await login(user.email, 'Wr0ng!Pass');
@@ -455,6 +517,7 @@ describe('TC-ACC-013: lockout after three consecutive failures', () => {
     expect((await login(user.email, user.password)).status).toBe(200);
   });
 
+  // Unregistered emails lock like registered ones. Not an STP v1.1 test case.
   it('locks unregistered emails the same way, so lockouts reveal nothing', async () => {
     const email = uniqueEmail();
     for (let i = 0; i < 3; i++) await login(email, 'Wr0ng!Pass');
@@ -463,9 +526,12 @@ describe('TC-ACC-013: lockout after three consecutive failures', () => {
   });
 });
 
-// STP TC-ACC-014 (FR-1.12): Verify an authenticated user can view and update
-// profile information, contact details, and saved shipping addresses.
-describe('TC-ACC-014: view and update profile, contact details, and saved addresses', () => {
+// STP TC-ACC-024 (FR-1.15), TC-ACC-026 (FR-1.16): profile and saved
+// addresses. Each it below names the case it verifies.
+describe('TC-ACC-024, TC-ACC-026: view and update profile, contact details, and saved addresses', () => {
+  // STP TC-ACC-024 (FR-1.15): Verify an authenticated user can view and update
+  // their display name and contact phone. (partial: that the email cannot be
+  // changed through PUT /auth/profile is not asserted)
   it('returns the profile', async () => {
     const user = await t.newUser();
 
@@ -476,12 +542,13 @@ describe('TC-ACC-014: view and update profile, contact details, and saved addres
       id: user.id,
       email: user.email,
       displayName: user.displayName,
-      emailVerified: false,
+      emailVerified: true,
       contactPhone: null,
       createdAt: expect.any(String),
     });
   });
 
+  // STP TC-ACC-024 (FR-1.15): see above.
   it('updates the display name and contact phone', async () => {
     const user = await t.newUser();
 
@@ -496,6 +563,7 @@ describe('TC-ACC-014: view and update profile, contact details, and saved addres
     expect(again.body).toMatchObject({ displayName: 'New Name', contactPhone: '+1 (256) 555-0100' });
   });
 
+  // STP TC-ACC-024 (FR-1.15): see above.
   it('leaves omitted fields unchanged and clears the phone with null', async () => {
     const user = await t.newUser();
     await t.call('put', '/auth/profile', { token: user.accessToken, body: { contactPhone: '256-555-0100' } });
@@ -507,6 +575,9 @@ describe('TC-ACC-014: view and update profile, contact details, and saved addres
     expect(cleared.body).toMatchObject({ displayName: 'Renamed', contactPhone: null });
   });
 
+  // STP TC-ACC-026 (FR-1.16): Verify an authenticated user can add, list,
+  // update, and delete saved shipping addresses, including setting the
+  // default address.
   it('adds, lists, updates, and deletes saved addresses', async () => {
     const user = await t.newUser();
 
@@ -541,6 +612,7 @@ describe('TC-ACC-014: view and update profile, contact details, and saved addres
     expect(after.body).toEqual({ addresses: [] });
   });
 
+  // STP TC-ACC-026 (FR-1.16): see above (the default address).
   it('keeps at most one default address, listed first', async () => {
     const user = await t.newUser();
     const first = await t.call('post', '/auth/addresses', {
@@ -565,10 +637,19 @@ describe('TC-ACC-014: view and update profile, contact details, and saved addres
   });
 });
 
-// STP TC-ACC-015 (FR-1.13): Verify the password-reset workflow issues a
-// time-limited, single-use token to the registered email and allows setting a
-// new password.
-describe('TC-ACC-015: password reset workflow', () => {
+// STP TC-ACC-028 (FR-1.17): Verify a reset request for a registered email
+// dispatches a reset email with a time-limited, single-use token, and that a
+// request for an unregistered email returns the identical 202 response.
+// (partial: the registered-email request and its time-limited token;
+// single use is in the TC-ACC-030 block and the unregistered-email half in
+// beyond-stp.test.ts)
+//
+// STP TC-ACC-029 (FR-1.18): Verify a valid reset token sets a new password
+// that must satisfy the FR-1.4 policy, that the old password stops working,
+// and that all of the user's refresh tokens are revoked. (partial: the new
+// password works and the old one stops working; the policy and revocation
+// are in beyond-stp.test.ts)
+describe('TC-ACC-028, TC-ACC-029: password reset workflow', () => {
   it('emails a time-limited reset token and accepts it to set a new password', async () => {
     const user = await t.register({ displayName: 'Casey Jones' });
     const before = Date.now();
@@ -600,9 +681,11 @@ describe('TC-ACC-015: password reset workflow', () => {
   });
 });
 
-// STP TC-ACC-016 (FR-1.13): Verify an expired or already-used password-reset
-// token is rejected.
-describe('TC-ACC-016: expired or used reset tokens are rejected', () => {
+// STP TC-ACC-030 (FR-1.18): Verify an expired or already-used reset token
+// returns 410 ONE_TIME_TOKEN_EXPIRED and an unknown token returns 400
+// ONE_TIME_TOKEN_INVALID. (partial: expired and used tokens; the unknown and
+// malformed half is in beyond-stp.test.ts)
+describe('TC-ACC-030: expired or used reset tokens are rejected', () => {
   async function resetToken(email: string): Promise<string> {
     await t.call('post', '/auth/password-reset/request', { body: { email } });
     return t.lastEmail(email, 'PASSWORD_RESET')!.data.token;
@@ -616,7 +699,7 @@ describe('TC-ACC-016: expired or used reset tokens are rejected', () => {
     const res = await t.call('post', '/auth/password-reset/confirm', { body: { token, newPassword: 'An0ther!Pw' } });
 
     expect(res.status).toBe(410);
-    expect(res.body.error.code).toBe('TOKEN_EXPIRED');
+    expect(res.body.error.code).toBe('ONE_TIME_TOKEN_EXPIRED');
     const login = await t.call('post', '/auth/login', { body: { email: user.email, password: 'N3w!Passw0rd' } });
     expect(login.status).toBe(200);
   });
@@ -632,7 +715,7 @@ describe('TC-ACC-016: expired or used reset tokens are rejected', () => {
     const res = await t.call('post', '/auth/password-reset/confirm', { body: { token, newPassword: 'N3w!Passw0rd' } });
 
     expect(res.status).toBe(410);
-    expect(res.body.error.code).toBe('TOKEN_EXPIRED');
+    expect(res.body.error.code).toBe('ONE_TIME_TOKEN_EXPIRED');
     const login = await t.call('post', '/auth/login', { body: { email: user.email, password: user.password } });
     expect(login.status).toBe(200);
   });
@@ -650,9 +733,11 @@ describe('TC-ACC-016: expired or used reset tokens are rejected', () => {
   });
 });
 
-// STP TC-ACC-020 (FR-1.17): Verify logging out invalidates the current
-// session's refresh token.
-describe("TC-ACC-020: logout invalidates the current session's refresh token", () => {
+// STP TC-ACC-034 (FR-1.22): Verify logout revokes the refresh token so a later
+// refresh returns 401 TOKEN_INVALID, and that a refresh token belonging to
+// another user is rejected with 401 TOKEN_INVALID. (partial: the revocation;
+// the other-user half is in beyond-stp.test.ts)
+describe("TC-ACC-034: logout invalidates the current session's refresh token", () => {
   it('revokes the refresh token so it can no longer be used', async () => {
     const user = await t.newUser();
 

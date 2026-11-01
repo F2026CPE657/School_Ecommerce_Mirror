@@ -1,18 +1,20 @@
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 
-import { PGlite } from '@electric-sql/pglite';
-import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
+import type { PGlite } from '@electric-sql/pglite';
 import type { Express } from 'express';
 import request from 'supertest';
 import { afterAll, beforeAll } from 'vitest';
 
+import { TEST_INTERNAL_API_KEY, createMigratedPGlite, testKeys } from '@ecommerce/shared/testing';
+
 import { createApp } from '../src/app.ts';
 import type { AuthConfig, NotificationPayload, Notifier } from '../src/app.ts';
+import { MIGRATIONS_DIR, SCHEMA } from '../src/schema.ts';
 
 // Shared setup for the STP test files. Each file gets its own in-memory
-// database built from .devcontainer/initdb.sql, so the tests exercise the
-// real SQL (locks, single-use tokens, revocation) rather than a stub.
+// database with the auth schema built by the service's own migrations
+// (services/auth/migrations), so the tests exercise the real SQL (locks,
+// single-use tokens, revocation) rather than a stub.
 //
 // The database is PGlite: the real PostgreSQL engine compiled to WebAssembly,
 // running inside the test process. That keeps the SQL honest without needing
@@ -20,16 +22,13 @@ import type { AuthConfig, NotificationPayload, Notifier } from '../src/app.ts';
 // the GitLab pipeline. It has one connection, so requests that arrive
 // together run one after the other.
 
-const INITDB_SQL = new URL('../../../.devcontainer/initdb.sql', import.meta.url);
-
 /** A key pair made once per test file; real deployments use JWT_PRIVATE_KEY/JWT_PUBLIC_KEY. */
-export const testKeys = generateKeyPairSync('rsa', {
-  modulusLength: 2048,
-  publicKeyEncoding: { type: 'spki', format: 'pem' },
-  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
-});
+export { testKeys };
 
-/** The production defaults (§2, §5), except a cheap bcrypt cost so the suite stays fast. */
+/** The X-Internal-Key the test app expects on /internal/* (INTERNAL_API_KEY). */
+export const INTERNAL_API_KEY = TEST_INTERNAL_API_KEY;
+
+/** The production defaults (Auth ICD §4.3, §7.4), except a cheap bcrypt cost so the suite stays fast. */
 export const testConfig: AuthConfig = {
   ...testKeys,
   accessTokenTtlSeconds: 900,
@@ -41,6 +40,7 @@ export const testConfig: AuthConfig = {
   bcryptRounds: 4,
   // supertest connects from loopback, so X-Forwarded-For sets req.ip.
   trustProxy: 'loopback',
+  internalApiKey: INTERNAL_API_KEY,
 };
 
 export const PASSWORD = 'Str0ng!Pw';
@@ -66,6 +66,11 @@ export interface CallOptions {
   token?: string;
   /** Sent as X-Forwarded-For; defaults to a fresh IP. */
   ip?: string;
+  /**
+   * Sent as X-Internal-Key. Defaults to the right key for /internal/* paths
+   * and to none elsewhere; null sends none.
+   */
+  internalKey?: string | null;
 }
 
 /** A registered (not yet verified) user, with the token from their verification email. */
@@ -96,13 +101,18 @@ export interface Harness {
   lastEmail(to: string, template: NotificationPayload['template']): NotificationPayload | undefined;
   register(overrides?: Partial<Pick<TestUser, 'email' | 'password' | 'displayName'>>): Promise<TestUser>;
   login(user: Pick<TestUser, 'email' | 'password'>): Promise<Session>;
-  /** register + login. */
-  newUser(): Promise<TestUser & Session>;
+  /** Verifies the user's email with the token from their verification email (AUTH-EXT-02). */
+  verify(user: Pick<TestUser, 'verificationToken'>): Promise<void>;
+  /**
+   * register + verify + login. With `verified: false` the email is left
+   * unverified, so the profile endpoints return 403 EMAIL_NOT_VERIFIED (FR-1.6).
+   */
+  newUser(options?: { verified?: boolean }): Promise<TestUser & Session>;
 }
 
 /**
  * Registers beforeAll/afterAll hooks that start a fresh in-memory database,
- * load initdb.sql into it, and close it at the end. Returns the harness the
+ * apply the auth migrations to it, and close it at the end. Returns the harness the
  * tests use.
  */
 export function useAuthHarness(): Harness {
@@ -111,9 +121,7 @@ export function useAuthHarness(): Harness {
   const sent: NotificationPayload[] = [];
 
   beforeAll(async () => {
-    // initdb.sql enables pg_trgm (product search), which PGlite only has if loaded.
-    db = new PGlite({ extensions: { pg_trgm } });
-    await db.exec(await readFile(INITDB_SQL, 'utf8'));
+    db = await createMigratedPGlite([{ schema: SCHEMA, dir: MIGRATIONS_DIR }]);
     app = createApp(db, { config: testConfig, notifier: { send: (payload) => void sent.push(payload) } });
     // Loading the WebAssembly engine takes a couple of seconds.
   }, 30_000);
@@ -137,9 +145,11 @@ export function useAuthHarness(): Harness {
       return createApp(harness.db, { config: testConfig, notifier });
     },
 
-    call(method, path, { body, token, ip } = {}) {
+    call(method, path, { body, token, ip, internalKey } = {}) {
       let req = request(harness.app)[method](path).set('X-Forwarded-For', ip ?? uniqueIp());
       if (token) req = req.set('Authorization', `Bearer ${token}`);
+      const key = internalKey === undefined ? (path.startsWith('/internal/') ? INTERNAL_API_KEY : null) : internalKey;
+      if (key !== null) req = req.set('X-Internal-Key', key);
       return body === undefined ? req : req.send(body as object);
     },
 
@@ -160,8 +170,14 @@ export function useAuthHarness(): Harness {
       return { accessToken: res.body.accessToken, refreshToken: res.body.refreshToken };
     },
 
-    async newUser() {
+    async verify({ verificationToken }) {
+      const res = await harness.call('post', '/auth/verify', { body: { token: verificationToken } });
+      if (res.status !== 200) throw new Error(`verify failed: ${res.status} ${res.text}`);
+    },
+
+    async newUser({ verified = true } = {}) {
       const user = await harness.register();
+      if (verified) await harness.verify(user);
       return { ...user, ...(await harness.login(user)) };
     },
   };
