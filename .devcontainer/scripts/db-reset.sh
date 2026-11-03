@@ -11,8 +11,8 @@
 # container's first-boot behavior), that's still a manual escape hatch:
 #   npm run db:down
 #   docker volume rm <project>_postgres-data
-#   npm run db:up   # postgres will re-run initdb.sql itself on first boot,
-#                    # since it is baked into the image (postgres.Dockerfile)
+#   npm run db:up
+#   psql -f .devcontainer/initdb.sql   # (from /workspace)
 #   npm run db:migrate   # (or start the services, which migrate themselves)
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"

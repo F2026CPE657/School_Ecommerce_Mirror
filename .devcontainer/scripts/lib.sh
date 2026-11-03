@@ -114,12 +114,6 @@ compose_project_name() {
   echo "$project"
 }
 
-# Never pass --build for postgres from these scripts: its image is built by
-# VS Code (on the host) during "Rebuild Container", and a build from in here
-# can produce a slightly different image (e.g. file permission bits differ
-# across the Windows/Linux boundary), which makes compose recreate the
-# postgres container. `compose up -d postgres` reuses the existing image.
-#
 # Run `docker compose` scoped to this devcontainer's project + compose file.
 # Always pass the service name(s) you mean to affect (e.g. `compose up -d
 # postgres`) -- see the warning above about project-wide `down`.
