@@ -67,12 +67,15 @@ services:
   # NOTE: avoid bind mounts on services other than "app". The db:* npm
   # scripts run compose from inside the dev container, where relative paths
   # resolve to /workspace/..., which does not exist on the host -- Docker
-  # would silently mount an empty directory. Bake files into the image
-  # instead (see postgres.Dockerfile). Named volumes are fine.
+  # would silently mount an empty directory. Named volumes are fine.
+  #
+  # The stock image, not a build of postgres.Dockerfile (that one is for k8s
+  # and the published images): Compose builds through buildx bake, which
+  # refuses to read a Dockerfile outside the directory compose runs from,
+  # and VS Code runs it from its own install directory. initdb.sql is
+  # applied over the network instead, by setup.sh, db:reset, and integrate.
   postgres:
-    build:
-      context: .
-      dockerfile: postgres.Dockerfile
+    image: postgres:16-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .devcontainer/.env (see .env.example)}
