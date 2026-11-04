@@ -38,7 +38,7 @@ describe('httpAuthApi', () => {
   });
 
   it('signs out with the bearer token and the refresh token', async () => {
-    const fetchFn = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 204 }));
+    const fetchFn = vi.fn(async (_url: Parameters<typeof fetch>[0], _init?: RequestInit) => new Response(null, { status: 204 }));
 
     await httpAuthApi(fetchFn).logout(SESSION);
     const [url, init] = fetchFn.mock.calls[0]!;

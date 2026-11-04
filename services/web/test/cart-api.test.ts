@@ -91,7 +91,7 @@ describe('httpCartApi', () => {
 
   it('refreshes an expired access token once and retries', async () => {
     let token = 'old';
-    const fetchFn = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) =>
+    const fetchFn = vi.fn(async (_url: Parameters<typeof fetch>[0], init?: RequestInit) =>
       (init?.headers as Record<string, string>).Authorization === 'Bearer old'
         ? json(401, { error: { code: 'UNAUTHORIZED', message: 'x', details: {} } })
         : json(200, CART),
