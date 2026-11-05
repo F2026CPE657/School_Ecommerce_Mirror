@@ -65,6 +65,7 @@ This is an npm workspaces monorepo. Run `npm install` once at the root; it links
 
 - `services/gateway/` -- the API gateway (`@ecommerce/gateway`), the public entry point: routing, TLS, rate limiting, CORS, and aggregated health (see [The API Gateway](#the-api-gateway)).
 - `services/auth/`, `services/product-search/`, `services/cart/`, `services/checkout/` -- one service per capability thread, each implementing its ICD; each folder's README has its commands.
+- `services/web/` -- the storefront web pages (`@ecommerce/web`, React + Vite). Product search only, with stubbed data until the gateway routes `/api/products`; see its README.
 - `packages/shared/` -- code every service uses (`@ecommerce/shared`): the postgres pool, the `Db` interface, the schema-migration runner (`runMigrations` / `migrateOnStartup`), the health endpoints, the 404/error handlers and error-code catalog (`ApiError`, `ERROR_STATUS`), server startup (`startServer` / `createServer`: plain HTTP, or HTTPS with TLS 1.2 minimum when given a certificate, plus graceful shutdown), required-environment helpers, the shared RS256 access-token verifier and its `requireAccessToken` / `optionalAccessToken` middleware, and the `X-Internal-Key` check (`requireInternalKey`) and header builder (`internalHeaders`) for internal routes (SDD §4.5.2). Test stubs, a test RSA key pair / token signer, and `createMigratedPGlite` (an in-memory database built by the services' migrations) live in `@ecommerce/shared/testing`.
 
 | Service | Dev container port | Container port |
@@ -74,6 +75,7 @@ This is an npm workspaces monorepo. Run `npm install` once at the root; it links
 | product-search | 3002 | 3000 |
 | cart | 3003 | 3000 |
 | checkout | 3004 | 3000 |
+| web | 3005 | -- (not containerized yet) |
 
 Every service exposes `GET /health` (liveness: the process is up) and `GET /ready` (readiness: it can reach the database; `503` if not). The gateway has no database, so its `/ready` describes only its own process.
 
