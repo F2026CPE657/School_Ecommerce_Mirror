@@ -14,7 +14,14 @@ type Results =
  * The product search page (FR-2.1: search and browse without signing in).
  * Opens on the whole catalog; a search replaces it and goes back to page 1.
  */
-export function App({ search }: { search: SearchProducts }) {
+export function App({
+  search,
+  onAddToCart,
+}: {
+  search: SearchProducts;
+  /** Adds one of the product to the cart; rejects with a message to show. Without it, cards have no button. */
+  onAddToCart?: (product: ProductSummary) => Promise<unknown>;
+}) {
   const [input, setInput] = useState('');
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(1);
@@ -62,7 +69,7 @@ export function App({ search }: { search: SearchProducts }) {
           <>
             <ul className="grid">
               {results.data.items.map((product) => (
-                <ProductCard key={product.id} product={product} />
+                <ProductCard key={product.id} product={product} onAddToCart={onAddToCart} />
               ))}
             </ul>
             <Pager data={results.data} onPage={setPage} />
@@ -90,7 +97,13 @@ function Summary({ results, query }: { results: Results; query: string }) {
   return <p className="status">{query ? `${totalItems} ${noun} for “${query}”` : `All ${totalItems} ${noun}`}</p>;
 }
 
-function ProductCard({ product }: { product: ProductSummary }) {
+function ProductCard({
+  product,
+  onAddToCart,
+}: {
+  product: ProductSummary;
+  onAddToCart?: (product: ProductSummary) => Promise<unknown>;
+}) {
   const inStock = product.availability === 'IN_STOCK';
   return (
     <li className="card">
@@ -102,6 +115,7 @@ function ProductCard({ product }: { product: ProductSummary }) {
           <span className="price">${product.price}</span>
           <span className={inStock ? 'stock' : 'stock out'}>{inStock ? 'In stock' : 'Out of stock'}</span>
         </div>
+        {onAddToCart && <AddToCart product={product} inStock={inStock} onAdd={onAddToCart} />}
       </div>
     </li>
   );
@@ -134,5 +148,55 @@ function Pager({ data, onPage }: { data: PaginatedProducts; onPage: (page: numbe
         Next
       </button>
     </nav>
+  );
+}
+
+/** The card's add button: "Adding…", then "Added ✓" for a moment, or the error. */
+function AddToCart({
+  product,
+  inStock,
+  onAdd,
+}: {
+  product: ProductSummary;
+  inStock: boolean;
+  onAdd: (product: ProductSummary) => Promise<unknown>;
+}) {
+  const [state, setState] = useState<{ status: 'idle' | 'busy' | 'added' } | { status: 'error'; message: string }>({
+    status: 'idle',
+  });
+
+  useEffect(() => {
+    if (state.status !== 'added') return;
+    const timer = setTimeout(() => setState({ status: 'idle' }), 1500);
+    return () => clearTimeout(timer);
+  }, [state]);
+
+  async function add() {
+    setState({ status: 'busy' });
+    try {
+      await onAdd(product);
+      setState({ status: 'added' });
+    } catch (err) {
+      setState({ status: 'error', message: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        className="add-to-cart"
+        aria-label={`Add ${product.name} to cart`}
+        disabled={!inStock || state.status === 'busy'}
+        onClick={add}
+      >
+        {state.status === 'busy' ? 'Adding…' : state.status === 'added' ? 'Added ✓' : 'Add to cart'}
+      </button>
+      {state.status === 'error' && (
+        <p className="field-error" role="alert">
+          {state.message}
+        </p>
+      )}
+    </>
   );
 }

@@ -176,3 +176,7 @@ Run `k8s/up-ghcr.sh` from root of repo. Have your GitHub username and (classic) 
 - Use your own user with the Access Token.
 - Select "Only protected branches"
 - You can refresh to immediately sync, there's button on the settings page
+
+# Running the application
+npm run integrate                                  # backend in Docker; wait for "Dev deployment is up"
+GATEWAY_URL=http://gateway:3000 npm run dev:web    # the page; leave this terminal open
