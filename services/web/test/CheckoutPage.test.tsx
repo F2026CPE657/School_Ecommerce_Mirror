@@ -234,7 +234,8 @@ describe('placing the order', () => {
     click(/Place order/);
 
     expect((await screen.findByRole('alert')).textContent).toMatch(/insufficient funds/);
-    expect(screen.getByRole('heading', { name: 'How would you like to pay?' })).toBeTruthy();
+    // The payment step loads its methods before showing its heading.
+    expect(await screen.findByRole('heading', { name: 'How would you like to pay?' })).toBeTruthy();
   });
 
   it('reuses the Idempotency-Key when retrying after a failure', async () => {

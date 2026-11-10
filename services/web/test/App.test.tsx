@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { stubSearchProducts } from '../src/api.ts';
 import type { PaginatedProducts, ProductSearch } from '../src/api.ts';
-import { App, PAGE_SIZE } from '../src/App.tsx';
+import { App, PAGE_SIZE, PLACEHOLDER_IMAGE } from '../src/App.tsx';
 
 afterEach(cleanup);
 
@@ -102,19 +102,39 @@ describe('product cards', () => {
     expect(card.textContent).toContain('Out of stock');
   });
 
-  it('shows the image, falling back to the initial if it fails to load', async () => {
+  it('shows the image, falling back to the shared placeholder, then the initial, if it fails to load', async () => {
     render(<App search={stubSearchProducts} />);
     await screen.findByText('All 11 products');
 
     search('sourdough');
     const img = await screen.findByRole('img', { name: 'Sourdough Bread' });
-    expect(img.getAttribute('src')).toBe('/images/products/prd-0010-1.jpg');
+    expect(img.getAttribute('src')).toBe('/images/products/sourdoughbread.jpeg');
 
     fireEvent.error(img);
 
-    expect(screen.queryByRole('img')).toBeNull();
-    expect(screen.getByRole('listitem').textContent).toContain('In stock');
-    expect(screen.getByRole('listitem').querySelector('.placeholder')?.textContent).toBe('S');
+    // The placeholder is decorative (alt=""), so it isn't an "img" by role.
+    const card = screen.getByRole('listitem');
+    const placeholder = card.querySelector('img.placeholder')!;
+    expect(placeholder.getAttribute('src')).toBe(PLACEHOLDER_IMAGE);
+    expect(placeholder.getAttribute('alt')).toBe('');
+    expect(card.textContent).toContain('In stock');
+
+    fireEvent.error(placeholder);
+
+    expect(card.querySelector('img')).toBeNull();
+    expect(card.querySelector('.initial')?.textContent).toBe('S');
+  });
+
+  it('shows the shared placeholder for a product without an image', async () => {
+    render(<App search={stubSearchProducts} />);
+    await screen.findByText('All 11 products');
+
+    search('cheddar');
+    await screen.findByText('1 product for “cheddar”');
+
+    expect(screen.getByRole('listitem').querySelector('img.placeholder')?.getAttribute('src')).toBe(
+      '/images/products/placeholder.svg',
+    );
   });
 });
 
@@ -149,14 +169,20 @@ describe('pagination', () => {
 });
 
 it('ignores a response that arrives after a newer search started', async () => {
-  const pending: ((result: PaginatedProducts) => void)[] = [];
-  const searchFn = (_: ProductSearch) => new Promise<PaginatedProducts>((resolve) => pending.push(resolve));
+  // Results page searches only (the brand list also calls search, with pageSize 100).
+  const pending: { params: ProductSearch; resolve: (result: PaginatedProducts) => void }[] = [];
+  const searchFn = (params: ProductSearch) =>
+    new Promise<PaginatedProducts>((resolve) => {
+      if (params.pageSize === PAGE_SIZE) pending.push({ params, resolve });
+    });
   render(<App search={searchFn} />);
 
   search('milk');
+  const opening = pending.find((p) => p.params.query === undefined)!;
+  const milk = pending.find((p) => p.params.query === 'milk')!;
   // Resolve the newer search first, then the stale opening one.
-  await act(async () => pending[1]?.(page([], 1, 1, 2)));
-  await act(async () => pending[0]?.(page([], 1, 1, 11)));
+  await act(async () => milk.resolve(page([], 1, 1, 2)));
+  await act(async () => opening.resolve(page([], 1, 1, 11)));
 
   expect(screen.getByText('2 products for “milk”')).toBeTruthy();
 });

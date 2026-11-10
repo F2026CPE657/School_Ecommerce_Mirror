@@ -1,7 +1,10 @@
-import { useEffect, useState } from 'react';
-import type { FormEvent } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import type { CSSProperties, FormEvent } from 'react';
 
-import type { PaginatedProducts, ProductSummary, SearchProducts } from './api.ts';
+import { loadCategoryTree } from './api.ts';
+import type { CategoryNode, ListCategories, PaginatedProducts, ProductSummary, SearchProducts } from './api.ts';
+import { ActiveFilters, activeFilterCount, FilterPanel, matchBrand, matchCategory, SortSelect } from './Filters.tsx';
+import type { FilterState, NamedSearch } from './Filters.tsx';
 
 export const PAGE_SIZE = 12;
 
@@ -10,28 +13,54 @@ type Results =
   | { status: 'error'; message: string }
   | { status: 'done'; data: PaginatedProducts };
 
+/** How many products are scanned for the brand list (PCAT-EXT-01's largest page). */
+const BRAND_SCAN_SIZE = 100;
+
 /**
  * The product search page (FR-2.1: search and browse without signing in).
- * Opens on the whole catalog; a search replaces it and goes back to page 1.
+ * Opens on the whole catalog; a search or a filter change replaces it and
+ * goes back to page 1. Sort order is always offered (FR-2.10); the filters --
+ * category (with its subcategories), price range, brand (FR-2.3, FR-2.4) --
+ * appear once the customer has searched.
+ *
+ * A search for a category's name ("cheese", "dairy", "fruit") shows that
+ * category, subcategories included, and a search for a brand's name
+ * ("oatly", "city bakery") shows that brand's products, rather than products
+ * whose name or description contains the words: the service matches neither
+ * category nor brand names, so "cheese" would otherwise miss Fresh
+ * Mozzarella. A link offers the plain text search instead.
  */
 export function App({
   search,
+  categories: listCategories,
   onAddToCart,
 }: {
   search: SearchProducts;
+  /** The category list (PCAT-EXT-03). Without it, there's no category filter. */
+  categories?: ListCategories;
   /** Adds one of the product to the cart; rejects with a message to show. Without it, cards have no button. */
   onAddToCart?: (product: ProductSummary) => Promise<unknown>;
 }) {
   const [input, setInput] = useState('');
+  /** What the customer last searched for, as typed (trimmed). */
+  const [term, setTerm] = useState('');
+  /** The text sent to the service: the term, or empty when it named a category or brand. */
   const [query, setQuery] = useState('');
+  /** The category or brand the term named, if it did. */
+  const [named, setNamed] = useState<NamedSearch>();
+  const [filters, setFilters] = useState<FilterState>({});
   const [page, setPage] = useState(1);
   const [results, setResults] = useState<Results>({ status: 'loading' });
+  const [tree, setTree] = useState<CategoryNode[]>();
+  const [brands, setBrands] = useState<string[]>([]);
+  // On narrow screens the filters fold away behind a button.
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   useEffect(() => {
     // Ignore a response that arrives after a newer search has started.
     let current = true;
     setResults({ status: 'loading' });
-    search({ query: query || undefined, page, pageSize: PAGE_SIZE }).then(
+    search({ query: query || undefined, ...filters, page, pageSize: PAGE_SIZE }).then(
       (data) => current && setResults({ status: 'done', data }),
       (err: unknown) =>
         current && setResults({ status: 'error', message: err instanceof Error ? err.message : String(err) }),
@@ -39,48 +68,258 @@ export function App({
     return () => {
       current = false;
     };
-  }, [search, query, page]);
+  }, [search, query, filters, page]);
 
-  function onSubmit(event: FormEvent) {
-    event.preventDefault();
-    setQuery(input.trim());
+  // The category tree, once. If it can't be loaded the page works without it.
+  useEffect(() => {
+    if (!listCategories) return;
+    let current = true;
+    loadCategoryTree(listCategories).then(
+      (t) => current && setTree(t),
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [listCategories]);
+
+  // The brand list. The API has no brands endpoint, so they're collected from
+  // one page of the whole catalog (up to 100 products, plenty for the sample
+  // catalog). A larger catalog would need a brands endpoint.
+  useEffect(() => {
+    let current = true;
+    search({ page: 1, pageSize: BRAND_SCAN_SIZE }).then(
+      (data) =>
+        current && setBrands([...new Set(data.items.map((p) => p.brand))].sort((a, b) => a.localeCompare(b))),
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [search]);
+
+  const categoryNames = useMemo(() => {
+    const names = new Map<string, string>();
+    const walk = (nodes: CategoryNode[]) => nodes.forEach((n) => (names.set(n.id, n.name), walk(n.children)));
+    walk(tree ?? []);
+    return names;
+  }, [tree]);
+
+  // The category or brand the search named, while it's still the one shown
+  // (the customer hasn't picked another).
+  const showingNamed =
+    named?.kind === 'category'
+      ? filters.category === named.id
+        ? named
+        : undefined
+      : named?.kind === 'brand' && filters.brand?.toLowerCase() === named.name.toLowerCase()
+        ? named
+        : undefined;
+
+  /** `filters` without the field a named search set. */
+  function withoutNamed(f: FilterState): FilterState {
+    if (showingNamed?.kind === 'category') return { ...f, category: undefined };
+    if (showingNamed?.kind === 'brand') return { ...f, brand: undefined };
+    return f;
+  }
+
+  /** Back to browsing everything: the filters go away, the sort order stays. */
+  function clearSearch() {
+    setTerm('');
+    setQuery('');
+    setNamed(undefined);
+    setFilters({ sort: withoutRelevance(filters.sort) });
     setPage(1);
   }
 
+  /**
+   * Typing in the box. Emptying it (the box's × or deleting the text) clears
+   * the search at once, without pressing Search.
+   */
+  function onInput(value: string) {
+    setInput(value);
+    if (!value.trim() && term) clearSearch();
+  }
+
+  function onSubmit(event: FormEvent) {
+    event.preventDefault();
+    const next = input.trim();
+    if (!next) {
+      clearSearch();
+      return;
+    }
+    setTerm(next);
+    setPage(1);
+
+    // A category or brand set by an earlier named search doesn't carry over.
+    const kept = withoutNamed(filters);
+    const category = matchCategory(tree, next);
+    const brand = category ? undefined : matchBrand(brands, next);
+    if (category) {
+      setNamed({ kind: 'category', id: category.id, name: category.name });
+      setQuery('');
+      setFilters({ ...kept, category: category.id, sort: withoutRelevance(kept.sort) });
+    } else if (brand) {
+      setNamed({ kind: 'brand', name: brand });
+      setQuery('');
+      setFilters({ ...kept, brand, sort: withoutRelevance(kept.sort) });
+    } else {
+      setNamed(undefined);
+      setQuery(next);
+      setFilters(kept);
+    }
+  }
+
+  /** "Search for 'dairy' in product names instead". */
+  function searchTextInstead() {
+    setQuery(term);
+    setNamed(undefined);
+    setFilters(withoutNamed(filters));
+    setPage(1);
+  }
+
+  function changeFilters(next: FilterState) {
+    // Removing the category or brand a search named ("All categories", "All
+    // brands", or its chip's ×) means the term is wanted as text after all.
+    const removed =
+      (showingNamed?.kind === 'category' && !next.category) || (showingNamed?.kind === 'brand' && !next.brand);
+    if (removed) {
+      setQuery(term);
+      setNamed(undefined);
+    }
+    setFilters(next);
+    setPage(1);
+  }
+
+  /**
+   * Clears every filter and the sort order, back to the plain results for
+   * the words searched. A category or brand the search named is cleared too,
+   * so "cheese" then searches product names for "cheese".
+   */
+  function resetFilters() {
+    if (named) {
+      setQuery(term);
+      setNamed(undefined);
+    }
+    setFilters({});
+    setPage(1);
+  }
+
+  const filterCount = activeFilterCount(filters);
+  // Anything for Reset to clear: a filter (including one a search named) or a sort order.
+  const canReset = filterCount > 0 || Boolean(filters.sort);
+  // Filters beyond what the search named, for the result count's wording.
+  const extraFilters = filterCount - (showingNamed ? 1 : 0);
+  // "in Dairy" / "from Oatly", for the result count.
+  const scope = showingNamed && (showingNamed.kind === 'category' ? `in ${showingNamed.name}` : `from ${showingNamed.name}`);
+
   return (
     <div className="page">
-      <header className="masthead">
-        <h1 className="brand">FreshCart</h1>
+      <header className={term ? 'hero compact' : 'hero'}>
+        <div className="hero-text">
+          <h1>{term ? 'Find your groceries' : 'Fresh groceries, delivered to your door'}</h1>
+          {!term && <p>Fruit, vegetables, dairy and bakery favourites, picked fresh every day.</p>}
+        </div>
         <form className="search" role="search" onSubmit={onSubmit}>
+          <svg className="search-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
           <input
             type="search"
             aria-label="Search products"
-            placeholder="Search groceries…"
+            placeholder="Search for cheese, fruit, bread…"
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => onInput(e.target.value)}
           />
           <button type="submit">Search</button>
         </form>
       </header>
 
-      <main>
-        <Summary results={results} query={query} />
-        {results.status === 'done' && (
-          <>
-            <ul className="grid">
-              {results.data.items.map((product) => (
-                <ProductCard key={product.id} product={product} onAddToCart={onAddToCart} />
-              ))}
-            </ul>
-            <Pager data={results.data} onPage={setPage} />
-          </>
+      <div className={term ? 'shop-layout' : 'shop-layout no-filters'}>
+        {term && (
+          <aside className={filtersOpen ? 'filter-sidebar open' : 'filter-sidebar'} aria-label="Filters">
+            <button
+              type="button"
+              className="secondary filters-toggle"
+              aria-expanded={filtersOpen}
+              onClick={() => setFiltersOpen(!filtersOpen)}
+            >
+              Filters{filterCount > 0 ? ` (${filterCount})` : ''}
+            </button>
+            <FilterPanel
+              filters={filters}
+              onChange={changeFilters}
+              categories={tree}
+              brands={brands}
+              onReset={resetFilters}
+              canReset={canReset}
+            />
+          </aside>
         )}
-      </main>
+
+        <main>
+          <div className="results-bar">
+            <Summary
+              results={results}
+              query={query}
+              scope={scope}
+              filtered={extraFilters > 0}
+            />
+            <SortSelect
+              sort={filters.sort}
+              hasQuery={Boolean(query)}
+              onChange={(sort) => changeFilters({ ...filters, sort })}
+            />
+          </div>
+          {showingNamed && (
+            <p className="search-note">
+              {showingNamed.kind === 'category'
+                ? `Showing the ${showingNamed.name} category.`
+                : `Showing products from ${showingNamed.name}.`}{' '}
+              <button type="button" className="link" onClick={searchTextInstead}>
+                Search for “{term}” in product names instead
+              </button>
+            </p>
+          )}
+          {term && (
+            <ActiveFilters
+              filters={filters}
+              categoryName={(id) => categoryNames.get(id)}
+              onChange={changeFilters}
+              onReset={resetFilters}
+              canReset={canReset}
+            />
+          )}
+          {results.status === 'loading' && <SkeletonGrid />}
+          {results.status === 'done' && (
+            <>
+              <ul className="grid">
+                {results.data.items.map((product) => (
+                  <ProductCard key={product.id} product={product} onAddToCart={onAddToCart} />
+                ))}
+              </ul>
+              <Pager data={results.data} onPage={setPage} />
+            </>
+          )}
+        </main>
+      </div>
     </div>
   );
 }
 
-function Summary({ results, query }: { results: Results; query: string }) {
+function Summary({
+  results,
+  query,
+  scope,
+  filtered,
+}: {
+  results: Results;
+  query: string;
+  /** "in Dairy" / "from Oatly", when the search named a category or brand. */
+  scope?: string;
+  filtered: boolean;
+}) {
   if (results.status === 'loading') return <p className="status">Loading…</p>;
   if (results.status === 'error') {
     return (
@@ -91,10 +330,24 @@ function Summary({ results, query }: { results: Results; query: string }) {
   }
   const { totalItems } = results.data;
   if (totalItems === 0) {
+    if (scope) {
+      return (
+        <p className="status">{filtered ? `No products ${scope} match these filters.` : `No products ${scope} yet.`}</p>
+      );
+    }
+    if (filtered) {
+      return (
+        <p className="status">
+          {query ? `No products match “${query}” with these filters.` : 'No products match these filters.'}
+        </p>
+      );
+    }
     return <p className="status">{query ? `No products match “${query}”.` : 'No products yet.'}</p>;
   }
   const noun = totalItems === 1 ? 'product' : 'products';
-  return <p className="status">{query ? `${totalItems} ${noun} for “${query}”` : `All ${totalItems} ${noun}`}</p>;
+  if (scope) return <p className="status">{`${totalItems} ${noun} ${scope}`}</p>;
+  if (query) return <p className="status">{`${totalItems} ${noun} for “${query}”`}</p>;
+  return <p className="status">{filtered ? `${totalItems} ${noun}` : `All ${totalItems} ${noun}`}</p>;
 }
 
 function ProductCard({
@@ -106,8 +359,11 @@ function ProductCard({
 }) {
   const inStock = product.availability === 'IN_STOCK';
   return (
-    <li className="card">
-      <ProductImage url={product.primaryImageUrl} name={product.name} />
+    <li className={inStock ? 'card' : 'card sold-out'}>
+      <div className="card-media">
+        <ProductImage url={product.primaryImageUrl} name={product.name} />
+        {!inStock && <span className="media-badge">Sold out</span>}
+      </div>
       <div className="card-body">
         <p className="card-brand">{product.brand}</p>
         <h2 className="card-name">{product.name}</h2>
@@ -121,17 +377,36 @@ function ProductCard({
   );
 }
 
-/** The product's image, or its initial when it has none or the image won't load. */
+/** The shared image for products without one (public/images/products/placeholder.svg). */
+export const PLACEHOLDER_IMAGE = `${import.meta.env.BASE_URL}images/products/placeholder.svg`;
+
+/**
+ * The product's image. A product with none, or whose image won't load, gets
+ * the shared placeholder image; if even that won't load, a tile with the
+ * product's initial.
+ */
 function ProductImage({ url, name }: { url: string | null; name: string }) {
-  const [failed, setFailed] = useState(false);
-  if (!url || failed) {
+  // 0: the product's own image, 1: the placeholder, 2: the initial.
+  const [fallback, setFallback] = useState(url ? 0 : 1);
+  if (fallback === 2) {
     return (
-      <div className="card-image placeholder" aria-hidden="true">
+      // A soft colour per product, so these tiles don't all look alike.
+      <div
+        className="card-image initial"
+        aria-hidden="true"
+        style={{ '--hue': (name.charCodeAt(0) * 47 + name.length * 13) % 360 } as CSSProperties}
+      >
         {name.charAt(0)}
       </div>
     );
   }
-  return <img className="card-image" src={url} alt={name} onError={() => setFailed(true)} />;
+  if (fallback === 1) {
+    // Decorative: the product's name is right below it.
+    return (
+      <img className="card-image placeholder" src={PLACEHOLDER_IMAGE} alt="" onError={() => setFallback(2)} />
+    );
+  }
+  return <img className="card-image" src={url!} alt={name} onError={() => setFallback(1)} />;
 }
 
 function Pager({ data, onPage }: { data: PaginatedProducts; onPage: (page: number) => void }) {
@@ -198,5 +473,28 @@ function AddToCart({
         </p>
       )}
     </>
+  );
+}
+
+/** "Best match" needs a query, so it can't stay on without one. */
+function withoutRelevance(sort: FilterState['sort']): FilterState['sort'] {
+  return sort === 'relevance' ? undefined : sort;
+}
+
+/** Grey placeholder cards while results load. */
+function SkeletonGrid() {
+  return (
+    <ul className="grid" aria-hidden="true">
+      {Array.from({ length: 8 }, (_, i) => (
+        <li key={i} className="card skeleton">
+          <div className="card-image" />
+          <div className="card-body">
+            <span className="bar short" />
+            <span className="bar" />
+            <span className="bar price" />
+          </div>
+        </li>
+      ))}
+    </ul>
   );
 }

@@ -24,6 +24,8 @@ const PRODUCE = '00000000-0000-4000-a000-000000000001';
 const DAIRY = '00000000-0000-4000-a000-000000000004';
 const BANANAS_ID = '00000000-0000-4000-b000-000000000001';
 const STRAWBERRIES_ID = '00000000-0000-4000-b000-000000000003';
+// Sharp Cheddar Cheese: in stock, and the sample catalog has no photo for it.
+const CHEDDAR_ID = '00000000-0000-4000-b000-000000000008';
 
 let db: PGlite;
 
@@ -151,14 +153,16 @@ describe('GET /products against the sample catalog (PCAT-EXT-01)', () => {
         name: 'Strawberries',
         price: '3.99',
         brand: 'BerryGood',
-        primaryImageUrl: null,
+        primaryImageUrl: '/images/products/strawberry.jpeg',
         availability: 'OUT_OF_STOCK',
       },
     ]);
+    const cheddar = await request(app()).get('/products?brand=Tillamook');
+    expect(cheddar.body.items).toEqual([expect.objectContaining({ id: CHEDDAR_ID, primaryImageUrl: null })]);
     const bananas = await request(app()).get('/products?brand=FreshFarms&priceMax=1');
     expect(bananas.body.items[0]).toMatchObject({
       id: BANANAS_ID,
-      primaryImageUrl: '/images/products/prd-0001-1.jpg',
+      primaryImageUrl: '/images/products/banana.jpeg',
       availability: 'IN_STOCK',
     });
   });
@@ -411,7 +415,7 @@ describe('GET /products/featured against the sample catalog (PCAT-EXT-05)', () =
       name: 'Organic Bananas',
       price: '0.69',
       brand: 'FreshFarms',
-      primaryImageUrl: '/images/products/prd-0001-1.jpg',
+      primaryImageUrl: '/images/products/banana.jpeg',
       availability: 'IN_STOCK',
     });
 
@@ -447,19 +451,25 @@ describe('GET /products/{productId} against the sample catalog (PCAT-EXT-02)', (
       brand: 'FreshFarms',
       category: { id: FRUITS, name: 'Fruits' },
       images: [
-        { id: expect.any(String), url: '/images/products/prd-0001-1.jpg', sortOrder: 0 },
-        { id: expect.any(String), url: '/images/products/prd-0001-2.jpg', sortOrder: 1 },
+        { id: expect.any(String), url: '/images/products/banana.jpeg', sortOrder: 0 },
       ],
       inventoryCount: 150,
       availability: 'IN_STOCK',
     });
   });
 
-  it('returns an empty images array and OUT_OF_STOCK for an imageless, out-of-stock product', async () => {
+  it('returns an empty images array for an imageless product', async () => {
+    const res = await request(app()).get(`/products/${CHEDDAR_ID}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ images: [], availability: 'IN_STOCK' });
+  });
+
+  it('returns OUT_OF_STOCK for an out-of-stock product', async () => {
     const res = await request(app()).get(`/products/${STRAWBERRIES_ID}`);
 
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ images: [], inventoryCount: 0, availability: 'OUT_OF_STOCK' });
+    expect(res.body).toMatchObject({ inventoryCount: 0, availability: 'OUT_OF_STOCK' });
   });
 
   it('orders images by sortOrder, ties by image id', async () => {

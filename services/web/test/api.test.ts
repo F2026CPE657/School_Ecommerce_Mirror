@@ -1,6 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { ApiRequestError, STUB_PRODUCTS, searchProducts, stubSearchProducts } from '../src/api.ts';
+import {
+  ApiRequestError,
+  listCategories,
+  loadCategoryTree,
+  STUB_CATEGORIES,
+  STUB_PRODUCTS,
+  searchProducts,
+  stubListCategories,
+  stubSearchProducts,
+} from '../src/api.ts';
 
 const EMPTY_PAGE = { items: [], page: 1, pageSize: 20, totalItems: 0, totalPages: 0 };
 
@@ -83,9 +92,69 @@ describe('stubSearchProducts', () => {
         name: 'Strawberries',
         price: '3.99',
         brand: 'BerryGood',
-        primaryImageUrl: null,
+        primaryImageUrl: '/images/products/strawberry.jpeg',
         availability: 'OUT_OF_STOCK',
       },
+    ]);
+  });
+});
+
+describe('search filters', () => {
+  it('sends every filter as a query parameter', async () => {
+    const fetchFn = vi.fn(async (_url: Parameters<typeof fetch>[0]) =>
+      Response.json({ items: [], page: 1, pageSize: 12, totalItems: 0, totalPages: 0 }),
+    );
+    await searchProducts(
+      { query: 'milk', category: 'c1', priceMin: '1.5', priceMax: '5', brand: 'Oatly', sort: 'price_asc', page: 2, pageSize: 12 },
+      fetchFn,
+    );
+    const url = new URL(String(fetchFn.mock.calls[0]![0]), 'http://x');
+    expect(url.pathname).toBe('/api/products');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      query: 'milk',
+      category: 'c1',
+      priceMin: '1.5',
+      priceMax: '5',
+      brand: 'Oatly',
+      sort: 'price_asc',
+      page: '2',
+      pageSize: '12',
+    });
+  });
+
+  it('leaves out filters that are not set', async () => {
+    const fetchFn = vi.fn(async (_url: Parameters<typeof fetch>[0]) =>
+      Response.json({ items: [], page: 1, pageSize: 12, totalItems: 0, totalPages: 0 }),
+    );
+    await searchProducts({ page: 1 }, fetchFn);
+    expect(String(fetchFn.mock.calls[0]![0])).toBe('/api/products?page=1');
+  });
+
+  it('the stub filters like the service: category with subcategories, prices, brand, sort', async () => {
+    const dairy = await stubSearchProducts({ category: STUB_CATEGORIES.find((c) => c.name === 'Dairy')!.id });
+    expect(dairy.totalItems).toBe(4);
+    const cheap = await stubSearchProducts({ priceMax: '1.99', sort: 'price_desc' });
+    expect(cheap.items.map((p) => p.price)).toEqual(['1.99', '1.29', '0.69']);
+    const brand = await stubSearchProducts({ brand: 'freshfarms' });
+    expect(brand.totalItems).toBe(2);
+    await expect(stubSearchProducts({ priceMin: '5', priceMax: '2' })).rejects.toThrow('priceMin must not exceed priceMax');
+  });
+});
+
+describe('categories', () => {
+  it('lists top-level categories, or a category’s children', async () => {
+    const fetchFn = vi.fn(async (_url: Parameters<typeof fetch>[0]) => Response.json({ categories: [] }));
+    await listCategories(undefined, fetchFn);
+    await listCategories('p 1', fetchFn);
+    expect(fetchFn.mock.calls.map(([u]) => String(u))).toEqual(['/api/categories', '/api/categories?parentId=p%201']);
+  });
+
+  it('builds the whole tree a level at a time', async () => {
+    const tree = await loadCategoryTree(stubListCategories);
+    expect(tree.map((c) => [c.name, c.children.map((k) => k.name)])).toEqual([
+      ['Bakery', []],
+      ['Dairy', ['Cheese', 'Milk']],
+      ['Produce', ['Fruits', 'Vegetables']],
     ]);
   });
 });

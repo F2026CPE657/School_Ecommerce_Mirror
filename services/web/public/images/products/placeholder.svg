@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" role="img" aria-label="No image available">
+  <!-- FreshCart's shared product image, for products without a photo of their own.
+       Drawn for this project; no third-party artwork. Follows the system light/dark setting. -->
+  <style>
+    .bg { fill: #eef5f0; }
+    .bag { fill: #d8c3a0; }
+    .bag-shade { fill: #c7ae86; }
+    .fold { fill: #e6d6bb; }
+    .leaf { fill: #4f9a6c; }
+    .leaf-dark { fill: #2f7d4f; }
+    .fruit { fill: #f2a33a; }
+    .fruit-2 { fill: #e05d4f; }
+    .label { fill: #5b6760; font: 600 15px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #1f2924; }
+      .bag { fill: #8c7a5c; }
+      .bag-shade { fill: #7a6a4f; }
+      .fold { fill: #a08d6c; }
+      .label { fill: #9ba79f; }
+    }
+  </style>
+  <rect class="bg" width="400" height="300" />
+  <!-- produce peeking out of the bag -->
+  <path class="leaf-dark" d="M176 96c-6-26 4-44 24-54 6 22-2 42-24 54Z" />
+  <path class="leaf" d="M202 100c4-28 22-42 46-42-4 24-20 38-46 42Z" />
+  <circle class="fruit" cx="178" cy="112" r="22" />
+  <circle class="fruit-2" cx="222" cy="114" r="19" />
+  <!-- the bag -->
+  <path class="bag" d="M138 118h124l-12 126a10 10 0 0 1-10 9H160a10 10 0 0 1-10-9Z" />
+  <path class="bag-shade" d="M232 118h30l-12 126a10 10 0 0 1-10 9h-14Z" />
+  <path class="fold" d="M134 112h132v14H134z" />
+  <text class="label" x="200" y="282" text-anchor="middle">No image available</text>
+</svg>
