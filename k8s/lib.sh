@@ -29,7 +29,7 @@ NAMESPACE="ecommerce"
 # Tag for every image; must match the `image:` lines in the manifests.
 IMAGE_TAG="kind"
 # The services built from the root Dockerfile (folder names under services/).
-SERVICES=(gateway auth product-search cart checkout)
+SERVICES=(gateway auth product-search cart checkout web)
 
 GATEWAY_URL="http://localhost:8081"
 

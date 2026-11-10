@@ -16,3 +16,4 @@ resources:
   - product-search.yaml
   - cart.yaml
   - checkout.yaml
+  - web.yaml
