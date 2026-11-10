@@ -49,6 +49,7 @@ GATEWAY_URL=http://host.docker.internal:8081 npm run test:integration
 | `base/web.yaml` | The storefront's pages, the same pattern again, but with no database settings or secrets (it serves static files only). The browser reaches it through the gateway. |
 | `overlays/ghcr/kustomization.yaml` | A Kustomize **overlay**: the same manifests from `base/`, but with the images pulled from GHCR. See [Running the Published Images](#running-the-published-images). |
 | `up.sh`, `up-ghcr.sh`, `down.sh`, `status.sh`, `reset-db.sh`, `lib.sh` | The scripts above; `lib.sh` holds their shared settings. |
+| `eks-cluster.yaml`, `overlays/eks/`, `up-eks.sh`, `down-eks.sh` | The same deployment on AWS EKS. See [Deploying to AWS EKS](#deploying-to-aws-eks). |
 
 How a request gets through:
 
@@ -107,6 +108,34 @@ The packages are private, so the cluster has to log in to pull them. It uses a K
 kubectl delete secret ghcr-pull -n ecommerce
 bash k8s/up-ghcr.sh --keep-db
 ```
+
+## Deploying to AWS EKS
+
+The same GHCR images, hosted on AWS EKS with a public URL. **It costs about $0.22/hour while the cluster exists** (the EKS control plane, one c7i-flex.large node, a load balancer, and small EBS volumes). On the AWS Free plan that comes out of the account's credits, so run it only while you need it: `down-eks.sh` when you're done, `up-eks.sh` (about 20 minutes) to bring it back. A few hours a week costs a few dollars a month.
+
+| Command | What it does |
+|---|---|
+| `bash k8s/up-eks.sh` | Creates the cluster from `eks-cluster.yaml` if needed (15-20 minutes the first time), makes sure it has a Ready node and the EBS storage add-on (creating the node group if an interrupted create skipped it), creates the secrets and the `ghcr-pull` secret on the first deploy, deploys `overlays/eks`, waits for the load balancer, and prints the public URL and status. Re-run it to pick up newly published images. Keeps the database's data. |
+| `bash k8s/up-eks.sh --reset-db` | The same, but empties the database first. |
+| `bash k8s/down-eks.sh` | Asks first, then deletes the namespace (so the load balancer and EBS volume are deleted too) and then the cluster. Also cleans up a create that failed or was interrupted (a cluster without nodes, or CloudFormation stacks without a cluster). |
+
+**Prerequisites:** `aws` (AWS CLI v2) with working credentials (`aws configure`; check with `aws sts get-caller-identity`), `eksctl`, `kubectl`, `openssl`, and `curl`, run from Git Bash. The IAM user needs permission to create EKS clusters (the simplest is `AdministratorAccess` on a class account; eksctl's docs list a minimum set). You also need a GHCR token, as in [The pull secret](#the-pull-secret-one-time-per-cluster).
+
+**How it differs from kind:**
+
+- **`eks-cluster.yaml`** (read by eksctl, like `kind-config.yaml` is by kind): the cluster's name, region, and node group name (`up-eks.sh` and `down-eks.sh` read them from here), one x86 `c7i-flex.large` node, and the EBS CSI driver add-on, which provides storage for Postgres's volume. The node type has to be free-tier eligible on a Free plan account, x86 (the published images are amd64), and at least `.large` (EKS fits only 4 pods on a `.micro` and 11 on a `.small`). Its comments list the alternatives and the command that shows which types the account can launch. Changing it only affects a new node group, so recreate the cluster afterwards.
+- **`overlays/eks/`**: `overlays/ghcr` plus a default `gp3` **StorageClass** (new EKS clusters have none, so the database's claim would stay `Pending`), and the gateway's Service changed to **`LoadBalancer`** on port 80, which makes AWS create a public load balancer for it.
+- **The kubectl context** is `eks-ecommerce` (`aws eks update-kubeconfig --alias`), not `kind-ecommerce`. `status.sh` and `reset-db.sh` only work on kind; on EKS add `--context eks-ecommerce` to the commands in [Poking Around](#poking-around).
+
+**Troubleshooting:**
+
+- **`AlreadyExistsException: Stack [eksctl-ecommerce-cluster] already exists`**, or **every pod `Pending` with `no nodes available to schedule pods`**: an earlier create failed or was interrupted (Ctrl+C stops eksctl, but CloudFormation carries on without it, and the node group is never created). `up-eks.sh` now detects both and says what to do; `bash k8s/down-eks.sh` cleans up either, then re-run `up-eks.sh`.
+- **The node group is `CREATE_FAILED`**: usually an instance type the account can't launch (Free plan accounts only get free-tier eligible types). Change `instanceType` in `eks-cluster.yaml`, then `bash k8s/down-eks.sh && bash k8s/up-eks.sh`.
+- **`x509: certificate signed by unknown authority`** from kubectl or `SSL validation failed` from aws: antivirus HTTPS scanning, as in [Troubleshooting](#troubleshooting). Exclude the `kubectl.exe` and `aws.exe` you use (`which -a kubectl aws`) from encrypted-connection scanning.
+- **Postgres stuck in `Pending`**: `kubectl describe pvc -n ecommerce --context eks-ecommerce`. Check that the EBS add-on is `ACTIVE` (`eksctl get addon --cluster ecommerce --region us-east-1`) and that `gp3` is the default (`kubectl get storageclass --context eks-ecommerce`).
+- **`up-eks.sh` says the gateway isn't answering**: a new load balancer can take up to ~10 minutes. Windows also caches the failed DNS lookups from the first few minutes, so if the URL works in a browser but not in the script, run `ipconfig /flushdns` and re-run `up-eks.sh`.
+- **Pods in `ImagePullBackOff`**: the same as with kind (see [Troubleshooting](#troubleshooting)). To replace the token: `kubectl delete secret ghcr-pull -n ecommerce --context eks-ecommerce`, then re-run `up-eks.sh`.
+- **No HTTPS**: the load balancer serves plain HTTP. HTTPS needs a domain and a certificate (ACM with the AWS Load Balancer Controller, or one mounted into the gateway).
 
 ## Poking Around
 
