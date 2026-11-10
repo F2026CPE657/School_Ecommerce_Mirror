@@ -10,10 +10,11 @@ export interface Service {
 }
 
 /**
- * Where each service lives, from AUTH_URL, PRODUCT_SEARCH_URL, CART_URL, and
- * CHECKOUT_URL. The defaults are each service's dev-container port (see
- * services/<name>/src/server.ts); the integration deployment sets them to
- * http://<name>:3000 (see .devcontainer/docker-compose.yml).
+ * Where each service lives, from AUTH_URL, PRODUCT_SEARCH_URL, CART_URL,
+ * CHECKOUT_URL, and WEB_URL (the storefront's pages). The defaults are each
+ * service's dev-container port (see services/<name>/src/server.ts); the
+ * integration deployment sets them to http://<name>:3000 (see
+ * .devcontainer/docker-compose.yml).
  */
 export function servicesFromEnv(env: NodeJS.ProcessEnv = process.env): Service[] {
   return [
@@ -21,6 +22,7 @@ export function servicesFromEnv(env: NodeJS.ProcessEnv = process.env): Service[]
     { name: 'product-search', url: env.PRODUCT_SEARCH_URL ?? 'http://localhost:3002' },
     { name: 'cart', url: env.CART_URL ?? 'http://localhost:3003' },
     { name: 'checkout', url: env.CHECKOUT_URL ?? 'http://localhost:3004' },
+    { name: 'web', url: env.WEB_URL ?? 'http://localhost:3005' },
   ];
 }
 

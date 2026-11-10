@@ -21,6 +21,7 @@ describe('servicesFromEnv', () => {
       { name: 'product-search', url: 'http://localhost:3002' },
       { name: 'cart', url: 'http://localhost:3003' },
       { name: 'checkout', url: 'http://localhost:3004' },
+      { name: 'web', url: 'http://localhost:3005' },
     ]);
   });
 
@@ -30,6 +31,7 @@ describe('servicesFromEnv', () => {
       PRODUCT_SEARCH_URL: 'http://product-search:3000',
       CART_URL: 'http://cart:3000',
       CHECKOUT_URL: 'http://checkout:3000',
+      WEB_URL: 'http://web:3000',
     });
 
     expect(services.map((s) => s.url)).toEqual([
@@ -37,6 +39,7 @@ describe('servicesFromEnv', () => {
       'http://product-search:3000',
       'http://cart:3000',
       'http://checkout:3000',
+      'http://web:3000',
     ]);
   });
 });

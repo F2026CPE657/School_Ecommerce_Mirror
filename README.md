@@ -65,7 +65,7 @@ This is an npm workspaces monorepo. Run `npm install` once at the root; it links
 
 - `services/gateway/` -- the API gateway (`@ecommerce/gateway`), the public entry point: routing, TLS, rate limiting, CORS, and aggregated health (see [The API Gateway](#the-api-gateway)).
 - `services/auth/`, `services/product-search/`, `services/cart/`, `services/checkout/` -- one service per capability thread, each implementing its ICD; each folder's README has its commands.
-- `services/web/` -- the storefront web pages (`@ecommerce/web`, React + Vite). Product search only, with stubbed data until the gateway routes `/api/products`; see its README.
+- `services/web/` -- the storefront web pages (`@ecommerce/web`, React + Vite): product search, sign in / create account, cart, checkout, and order history, all calling the real services through the gateway; see its README.
 - `packages/shared/` -- code every service uses (`@ecommerce/shared`): the postgres pool, the `Db` interface, the schema-migration runner (`runMigrations` / `migrateOnStartup`), the health endpoints, the 404/error handlers and error-code catalog (`ApiError`, `ERROR_STATUS`), server startup (`startServer` / `createServer`: plain HTTP, or HTTPS with TLS 1.2 minimum when given a certificate, plus graceful shutdown), required-environment helpers, the shared RS256 access-token verifier and its `requireAccessToken` / `optionalAccessToken` middleware, and the `X-Internal-Key` check (`requireInternalKey`) and header builder (`internalHeaders`) for internal routes (SDD §4.5.2). Test stubs, a test RSA key pair / token signer, and `createMigratedPGlite` (an in-memory database built by the services' migrations) live in `@ecommerce/shared/testing`.
 
 | Service | Dev container port | Container port |
@@ -79,23 +79,26 @@ This is an npm workspaces monorepo. Run `npm install` once at the root; it links
 
 Every service exposes `GET /health` (liveness: the process is up) and `GET /ready` (readiness: it can reach the database; `503` if not). The gateway has no database, so its `/ready` describes only its own process.
 
-The gateway also exposes `GET /health/services`: it checks every other service's `/health` and `/ready` in parallel (2s timeout each) and returns `200` with `"status": "ok"` if all are live and ready, or `503` with `"status": "degraded"` if any aren't. Either way the JSON body lists each service's `live`, `ready`, `latencyMs`, and (when unhealthy) `error`. It is deliberately separate from the gateway's own `/health`, so an outage elsewhere never makes the gateway itself look dead.
+The gateway also exposes `GET /health/services`: it checks every other service's (auth, product-search, cart, checkout, and web) `/health` and `/ready` in parallel (2s timeout each) and returns `200` with `"status": "ok"` if all are live and ready, or `503` with `"status": "degraded"` if any aren't. Either way the JSON body lists each service's `live`, `ready`, `latencyMs`, and (when unhealthy) `error`. It is deliberately separate from the gateway's own `/health`, so an outage elsewhere never makes the gateway itself look dead.
 
 ## The API Gateway
-The gateway (SDD §4.5.1) is the only public entry point. It forwards client requests by path, and never anything else:
+The gateway (SDD §4.5.1) is the only public entry point. It serves the API under `/api` and the storefront's pages everywhere else, and forwards nothing else:
 
-| Path | Service |
-|---|---|
-| `/auth`, `/auth/*` | auth |
-| `/products`, `/products/*`, `/categories`, `/categories/*` | product-search |
-| `/cart`, `/cart/*` | cart |
-| `/checkout`, `/checkout/*`, `/orders`, `/orders/*` | checkout |
+| Path | Service | Forwarded as |
+|---|---|---|
+| `/api/auth`, `/api/auth/*` | auth | `/auth`, `/auth/*` |
+| `/api/products`, `/api/products/*`, `/api/categories`, `/api/categories/*` | product-search | `/products/*`, `/categories/*` |
+| `/api/cart`, `/api/cart/*` | cart | `/cart`, `/cart/*` |
+| `/api/checkout`, `/api/checkout/*`, `/api/orders`, `/api/orders/*` | checkout | `/checkout/*`, `/orders/*` |
+| any other path, `GET`/`HEAD` only (`/`, `/assets/*`, ...) | web (`WEB_URL`) | unchanged |
+
+The API is only under `/api` (a bare `/cart` is a page path, not the Cart API), so the storefront's page paths never collide with API paths.
 
 - **Forwarded:** the method, path, query string, and raw body, plus the `Authorization`, `X-Cart-Session-Token`, `Idempotency-Key`, and `Content-Type` headers, and `X-Forwarded-For` with the client's IP appended. No other request header is forwarded (a client-supplied `X-Internal-Key` never reaches a service).
 - **Passed back:** the status, body, and the `Content-Type`, `Location`, `X-Cart-Session-Token`, `Idempotent-Replayed`, and `Server-Timing` headers.
-- `/internal/*` (and every other path) is never routed: `404 RESOURCE_NOT_FOUND`. Paths are normalized first, so `/auth/../internal/...` can't sneak through.
+- `/internal/*`, `/api/internal/*`, any other `/api` path, and any non-`GET`/`HEAD` request outside `/api` are never routed: `404 RESOURCE_NOT_FOUND`. Paths are normalized first, so `/api/auth/../internal/...` can't sneak through.
 - A service that can't be reached (or doesn't answer within 30 s) gives `502 DEPENDENCY_UNAVAILABLE` in the usual error envelope. A request body over 1 MB gets `400 VALIDATION_ERROR` without being forwarded.
-- **Rate limiting:** each source IP may make `RATE_LIMIT_MAX` (default `100`) routed requests per `RATE_LIMIT_WINDOW_MS` (default `60000`) -- one budget shared by every routed path, whichever service it goes to; beyond that, `429 RATE_LIMITED` with `Retry-After`. Every routed response carries `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`. `/health`, `/ready`, `/health/services`, and unrouted paths are not limited. Counters are in memory (one gateway replica).
+- **Rate limiting:** each source IP may make `RATE_LIMIT_MAX` (default `100`) API requests per `RATE_LIMIT_WINDOW_MS` (default `60000`) -- one budget shared by every `/api` route, whichever service it goes to; beyond that, `429 RATE_LIMITED` with `Retry-After`. Every API response carries `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`. The storefront's pages and files, `/health`, `/ready`, `/health/services`, and unrouted paths are not limited. Counters are in memory (one gateway replica).
 - **CORS:** any origin; `X-Cart-Session-Token` is exposed to browser scripts so the web client can keep the guest cart token.
 - **TLS:** when `TLS_CERT_PATH` and `TLS_KEY_PATH` point at a PEM certificate and key, the gateway serves https only, TLS 1.2 or higher (plain HTTP on that port is refused). With neither set it serves plain HTTP -- development only; setting just one is a startup error. `npm run certs:generate` creates a self-signed development certificate in the git-ignored `.devcontainer/certs/` and points `services/gateway/.env` at it, so `npm run dev` then serves `https://localhost:3000` (use `curl --cacert .devcontainer/certs/gateway-cert.pem`, or `-k`). Delete the `TLS_*` lines from `services/gateway/.env` to go back to HTTP. The dev deployment and the kind cluster serve plain HTTP.
 
@@ -122,7 +125,7 @@ The containers use their own database, `integrationdb`, on the same postgres ser
 
 `curl http://gateway:3000/health/services` shows every service's state at once.
 
-**Integration tests:** with the dev deployment up, `npm run test:integration` runs the suite in `integration/` -- real HTTP calls through the deployed gateway: its health, `/health/services` reporting all four services live and ready, `/internal/*` returning 404, and two end-to-end flows (register, log in, search, add to the cart, check out, view the order; and a guest checkout using the `X-Cart-Session-Token` the gateway passes back). Each run registers a fresh user and places two orders, about 25 requests -- well under the gateway's rate limit, unless you re-run it many times within a minute. It's separate from `npm test`, which stays unit-only and needs no containers. Point it at a different gateway with `GATEWAY_URL`.
+**Integration tests:** with the dev deployment up, `npm run test:integration` runs the suite in `integration/` -- real HTTP calls through the deployed gateway: its health, `/health/services` reporting all five services live and ready, `/internal/*` returning 404, the storefront page and its script served from `/`, and two end-to-end flows (register, log in, search, add to the cart, check out, view the order; and a guest checkout using the `X-Cart-Session-Token` the gateway passes back). Each run registers a fresh user and places two orders, about 25 requests -- well under the gateway's rate limit, unless you re-run it many times within a minute. It's separate from `npm test`, which stays unit-only and needs no containers. Point it at a different gateway with `GATEWAY_URL`.
 
 **Demoing a degraded service:** use `docker pause e-commerce_devcontainer-cart-1` (and `docker unpause ...` afterwards) -- `/health/services` then reports only cart as timed out, with a `503`. Avoid `docker stop` for this: a stopped container's name disappears from Docker's network DNS, and lookups for it take 5-8s to fail, which also stalls lookups for the *other* services made at the same moment, so healthy services can show as timed out too. That's a Docker Compose quirk only; in Kubernetes a Service name keeps resolving while its pods are down.
 

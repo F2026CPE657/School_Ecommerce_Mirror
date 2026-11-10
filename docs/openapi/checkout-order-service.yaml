@@ -113,12 +113,13 @@ externalDocs:
   url: ../icd/checkout-order-service.md
 
 servers:
-  - url: http://localhost:8080
+  - url: http://localhost:8080/api
     description: >-
-      API Gateway (integration environment, SDD §2.3). Forwards /checkout/*
-      and /orders/* to the Checkout/Order Service and never routes
+      API Gateway (integration environment, SDD §2.3). Forwards /api/checkout/*
+      and /api/orders/* to the Checkout/Order Service (dropping the /api
+      prefix) and never routes
       /internal/* (ICD §5.1). The Gateway serves HTTPS (TLS 1.2+) only when
-      TLS_CERT_PATH and TLS_KEY_PATH are set (use https://localhost:8080
+      TLS_CERT_PATH and TLS_KEY_PATH are set (use https://localhost:8080/api
       then); otherwise it serves plain HTTP, for development only.
       Production deployments terminate TLS 1.2+ at the Gateway (ICD §9.1).
   - url: http://localhost:3004
