@@ -75,7 +75,7 @@ This is an npm workspaces monorepo. Run `npm install` once at the root; it links
 | product-search | 3002 | 3000 |
 | cart | 3003 | 3000 |
 | checkout | 3004 | 3000 |
-| web | 3005 | -- (not containerized yet) |
+| web | 3005 | 3000 |
 
 Every service exposes `GET /health` (liveness: the process is up) and `GET /ready` (readiness: it can reach the database; `503` if not). The gateway has no database, so its `/ready` describes only its own process.
 
@@ -110,6 +110,8 @@ One `Dockerfile` at the repo root builds every service; pick one with `SERVICE` 
 `docker build --build-arg SERVICE=auth -t ecommerce/auth .`
 
 Images run the TypeScript source directly on Node 24 (no build step), as the unprivileged `node` user, listening on port 3000. They include a Docker `HEALTHCHECK` against `/health`. Configure the database with the standard `PG*` variables (`PGHOST`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` are required), and pass `JWT_PUBLIC_KEY`, `JWT_PRIVATE_KEY` (Auth only), and `INTERNAL_API_KEY` as each service's README lists.
+
+The `web` image is the exception: a build stage runs `vite build` to bundle the storefront's pages, and the image holds only the result (`dist/`), the small server that serves it, and its production dependencies. It needs no database or keys.
 
 # Integration: the Local Dev Deployment
 Unit tests and single-service work happen in the dev container (`npm test`, `npm run dev -w @ecommerce/<name>`). To test services together, run every service in its own container, built from the same `Dockerfile` that CI and Kubernetes use:

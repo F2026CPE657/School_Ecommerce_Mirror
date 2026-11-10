@@ -10,7 +10,7 @@ The page talks only to the API gateway, on its own origin under `/api` (e.g. `GE
 - **Checkout** (`src/CheckoutPage.tsx`): the Checkout Service. Card details go to `src/payment-sdk.ts`, a stand-in for the payment provider's browser SDK that matches the Checkout Service's stub payment gateway.
 - **Order history** (`src/OrdersPage.tsx`): the Checkout Service.
 - No router yet: the current page is plain React state (`src/Storefront.tsx`), so the address bar always shows `/`.
-- Not yet in the integration deployment, Kubernetes, or the image workflow. The root `Dockerfile` has no build step, which this service needs (`vite build`).
+- **Container:** the root `Dockerfile` builds it (`docker build --build-arg SERVICE=web -t ecommerce/web .`): a build stage runs `vite build`, and the image gets only `dist/`, the server, and its production dependencies. Not yet in the integration deployment, Kubernetes, or the image workflow.
 
 ## Layout
 - `index.html`, `src/main.tsx` -- the page's entry point; wires the real API clients into `Storefront`.
