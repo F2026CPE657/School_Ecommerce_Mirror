@@ -3,7 +3,21 @@
 # own container (the "integration" profile in docker-compose.yml), talking to
 # a freshly recreated integrationdb. Safe to re-run: it rebuilds changed
 # images, recreates changed containers, and resets integrationdb each time.
+#
+# --keep-data (npm run integrate:keep): keep integrationdb and its data
+# (accounts, carts, orders); it's only created if missing, and new
+# migrations are applied. A change to a migration that already ran needs
+# the reset of a plain `npm run integrate`.
 set -euo pipefail
+
+KEEP_DATA=false
+for arg in "$@"; do
+  case "$arg" in
+    --keep-data) KEEP_DATA=true ;;
+    *) echo "error: unknown option: $arg (expected --keep-data)" >&2; exit 2 ;;
+  esac
+done
+
 cd "$(dirname "${BASH_SOURCE[0]}")"
 source ./lib.sh
 
@@ -17,8 +31,13 @@ compose up -d postgres
 echo "==> Waiting for postgres to accept connections..."
 wait_for_postgres
 
-echo "==> Recreating $INTEGRATION_DB from initdb.sql and the services' migrations..."
-recreate_database "$INTEGRATION_DB"
+if [ "$KEEP_DATA" = true ]; then
+  echo "==> Keeping $INTEGRATION_DB's data; applying any new migrations..."
+  ensure_database "$INTEGRATION_DB"
+else
+  echo "==> Recreating $INTEGRATION_DB from initdb.sql and the services' migrations..."
+  recreate_database "$INTEGRATION_DB"
+fi
 
 echo "==> Building and starting: ${INTEGRATION_SERVICES[*]}..."
 # --wait blocks until every container's HEALTHCHECK passes (or fails).
