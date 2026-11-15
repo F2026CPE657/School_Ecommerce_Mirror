@@ -52,10 +52,11 @@ externalDocs:
   url: "../icd/product-search-service.md"
 
 servers:
-  - url: http://localhost:8080
+  - url: http://localhost:8080/api
     description: >
       API Gateway (public entry point, integration environment, SDD §2.3),
-      which routes /products and /categories to this service. The Gateway
+      which routes /api/products and /api/categories to this service's
+      /products and /categories (dropping the /api prefix). The Gateway
       serves HTTPS (TLS 1.2+) only when TLS_CERT_PATH and TLS_KEY_PATH are
       set; otherwise, as in the integration deployment, it serves plain HTTP
       (development only). Production deployments terminate TLS 1.2+ at the

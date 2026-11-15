@@ -11,14 +11,12 @@ export default defineConfig({
     // Listen on IPv4 as well. Plain "localhost" can bind to IPv6 [::1] only,
     // which VS Code's port forwarding doesn't reliably reach (a blank page).
     host: true,
-    // The page calls the API on its own origin under /api, exactly as it will
-    // once the gateway serves it (see src/api.ts). In development, Vite
-    // forwards those calls to the gateway, dropping the /api prefix (the
-    // gateway's routes are /auth, /products, ...).
+    // The page calls the API on its own origin under /api, as it does when
+    // the gateway serves it (see src/api.ts). In development, Vite forwards
+    // those calls to the gateway unchanged (its API is under /api too).
     proxy: {
       '/api': {
         target: process.env.GATEWAY_URL ?? 'http://localhost:3000',
-        rewrite: (path) => path.replace(/^\/api/, ''),
       },
     },
   },

@@ -20,7 +20,7 @@ COMPOSE_FILE="/workspace/.devcontainer/docker-compose.yml"
 
 # The services in docker-compose.yml's "integration" profile, i.e. the dev
 # deployment that `npm run integrate` brings up. Never includes "app".
-INTEGRATION_SERVICES=(gateway auth product-search cart checkout)
+INTEGRATION_SERVICES=(gateway auth product-search cart checkout web)
 
 # The database the integration services use (PGDATABASE in
 # docker-compose.yml). Recreated on every `npm run integrate`.

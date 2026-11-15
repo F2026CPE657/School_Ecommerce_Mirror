@@ -2,9 +2,9 @@
  * The page's calls to the backend. Everything goes through the API gateway
  * under /api on the page's own origin, never straight to a service.
  *
- * The gateway doesn't forward /api/products to the Product Search Service
- * yet, so the page uses `stubSearchProducts` for now (see src/main.tsx).
- * `searchProducts` is the real call, ready for when it does.
+ * `searchProducts` is the real call (used by src/main.tsx).
+ * `stubSearchProducts` answers from a built-in copy of the sample catalog,
+ * for tests that need a search without a server.
  */
 
 /** A product as listed in search results (OpenAPI ProductSummary). */
@@ -78,8 +78,8 @@ export async function searchProducts(
 }
 
 /**
- * The sample catalog from .devcontainer/initdb.sql, so the stub shows the same
- * products the real service will.
+ * A copy of the sample catalog (product-search's 002_sample_catalog
+ * migration, same IDs), so the stub shows the products the real service does.
  */
 export const STUB_PRODUCTS: readonly (ProductSummary & { description: string })[] = [
   stub(1, 'Organic Bananas', 'A bunch of ripe organic bananas, about 2 lbs.', '0.69', 'FreshFarms', 150, true),
@@ -96,7 +96,7 @@ export const STUB_PRODUCTS: readonly (ProductSummary & { description: string })[
 ];
 
 /**
- * Stands in for `searchProducts` until the gateway routes /api/products.
+ * Stands in for `searchProducts` in tests (no server needed).
  * Same response shape, sorted by name like the real service, but matching is
  * a plain case-insensitive substring search, not the real fuzzy one.
  */

@@ -1,6 +1,8 @@
 # The API gateway: the public entry point, reachable from the laptop at
-# http://localhost:8081. auth.yaml, product-search.yaml, cart.yaml, and
-# checkout.yaml follow the same pattern; the comments here explain it.
+# http://localhost:8081. It serves the API under /api (forwarded to the four
+# domain services) and the storefront's pages everywhere else (from web).
+# auth.yaml, product-search.yaml, cart.yaml, checkout.yaml, and web.yaml
+# follow the same pattern; the comments here explain it.
 
 # --- Deployment ---------------------------------------------------------------
 # Keeps the requested number of pods running from the pod template below, and
@@ -36,7 +38,8 @@ spec:
             - name: http
               containerPort: 3000
           # Where the other services are (each one's Service name, which
-          # cluster DNS resolves) and the per-IP rate limit (SDD v1.2 §4.5.1).
+          # cluster DNS resolves; WEB_URL serves the storefront's pages) and
+          # the per-IP rate limit on /api requests (SDD v1.2 §4.5.1).
           # The gateway has no database, so it gets no PG* settings. TLS is
           # optional here (plain HTTP inside kind); to terminate TLS at the
           # gateway, mount a certificate Secret and set TLS_CERT_PATH and
@@ -50,6 +53,8 @@ spec:
               value: http://cart:3000
             - name: CHECKOUT_URL
               value: http://checkout:3000
+            - name: WEB_URL
+              value: http://web:3000
             - name: RATE_LIMIT_MAX
               value: "100"
             - name: RATE_LIMIT_WINDOW_MS

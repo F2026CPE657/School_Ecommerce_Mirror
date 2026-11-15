@@ -55,7 +55,7 @@ Read once at startup (`configFromEnv` in `src/config.ts`); the service refuses t
 - `npm run dev -w @ecommerce/auth` -- run it in the dev container with reload on save
 - `npm test -w @ecommerce/auth` -- run its tests
 - `curl localhost:3001/health` (liveness) / `curl localhost:3001/ready` (can reach the database)
-- In the integration stack (`npm run integrate`) clients reach the public `/auth/*` routes through the API Gateway at `http://localhost:8080` (HTTPS only when the Gateway has `TLS_CERT_PATH`/`TLS_KEY_PATH`), e.g. `curl -X POST localhost:8080/auth/login -H 'Content-Type: application/json' -d '{"email":"…","password":"…"}'`. The Gateway rate-limits per source IP (one budget across all routed endpoints, `429 RATE_LIMITED`) and never routes `/internal/*`.
+- In the integration stack (`npm run integrate`) clients reach the public `/auth/*` routes through the API Gateway at `http://localhost:8080/api` (HTTPS only when the Gateway has `TLS_CERT_PATH`/`TLS_KEY_PATH`), e.g. `curl -X POST localhost:8080/api/auth/login -H 'Content-Type: application/json' -d '{"email":"…","password":"…"}'`. The Gateway rate-limits per source IP (one budget across all routed endpoints, `429 RATE_LIMITED`) and never routes `/internal/*`.
 - `auth.http` -- every endpoint as a clickable request, for manual testing with the REST Client extension (setup steps at the top of the file)
 - `docker build --build-arg SERVICE=auth -t ecommerce/auth .` -- build its image
 

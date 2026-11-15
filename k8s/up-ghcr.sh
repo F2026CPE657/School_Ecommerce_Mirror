@@ -85,7 +85,7 @@ if ! print_status; then
 fi
 
 echo
-echo "==> Deployed from GHCR. Gateway: $GATEWAY_URL"
+echo "==> Deployed from GHCR. Storefront: $GATEWAY_URL/   API: $GATEWAY_URL/api"
 echo "    Status:        bash k8s/status.sh"
 echo "    Reset the db:  bash k8s/reset-db.sh"
 echo "    Tear down:     bash k8s/down.sh"

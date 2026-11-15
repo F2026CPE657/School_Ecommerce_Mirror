@@ -91,10 +91,11 @@ externalDocs:
   url: "../icd/cart-service.md"
 
 servers:
-  - url: http://localhost:8080
+  - url: http://localhost:8080/api
     description: >
       API Gateway, the public entry point, in the integration environment (SDD
-      §2.3). Serves HTTPS (TLS 1.2+) only when TLS_CERT_PATH and TLS_KEY_PATH
+      §2.3). Routes /api/cart* to the Cart Service's /cart*, dropping the /api
+      prefix. Serves HTTPS (TLS 1.2+) only when TLS_CERT_PATH and TLS_KEY_PATH
       are set (a self-signed development certificate comes from
       `npm run certs:generate`), and plain HTTP otherwise (development only);
       production deployments terminate TLS 1.2+ at the Gateway. Routes /cart
