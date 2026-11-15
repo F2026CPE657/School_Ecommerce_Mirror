@@ -1,0 +1,19 @@
+# The default StorageClass for the EKS cluster: PersistentVolumeClaims that
+# don't name a class (Postgres's, in base/database.yaml) get a gp3 EBS volume
+# from the aws-ebs-csi-driver add-on (eks-cluster.yaml). New EKS clusters
+# don't mark any class as the default, so without this the claim stays
+# Pending.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "true"
+provisioner: ebs.csi.aws.com
+# Create the volume only once the pod is scheduled, in that node's
+# availability zone (an EBS volume can only attach within its own zone).
+volumeBindingMode: WaitForFirstConsumer
+# Deleting the claim (down-eks.sh deletes the namespace) deletes the volume.
+reclaimPolicy: Delete
+parameters:
+  type: gp3

@@ -14,8 +14,6 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-PULL_SECRET="ghcr-pull"
-
 keep_db=0
 for arg in "$@"; do
   case "$arg" in
@@ -42,15 +40,7 @@ ensure_secrets
 
 # Created once per cluster and kept out of git. down.sh deletes the cluster,
 # and the secret with it, so the next run asks again.
-if ! k get secret "$PULL_SECRET" >/dev/null 2>&1; then
-  echo "==> Creating the '$PULL_SECRET' secret so the cluster can pull from ghcr.io."
-  user="${GHCR_USER:-}"
-  token="${GHCR_TOKEN:-}"
-  [ -n "$user" ] || read -rp "    GitHub username: " user
-  [ -n "$token" ] || { read -rsp "    Personal access token (classic, read:packages): " token; echo; }
-  k create secret docker-registry "$PULL_SECRET" \
-    --docker-server=ghcr.io --docker-username="$user" --docker-password="$token" >/dev/null
-fi
+ensure_pull_secret
 
 echo "==> Applying manifests (GHCR images)..."
 k apply -k "$K8S_DIR/overlays/ghcr"

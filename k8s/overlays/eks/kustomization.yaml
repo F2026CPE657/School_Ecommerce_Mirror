@@ -1,0 +1,28 @@
+# The GHCR deployment (overlays/ghcr), adapted for AWS EKS. up-eks.sh applies
+# it; see k8s/README.md ("Deploying to AWS EKS").
+#
+# See what it would apply, without applying it: kubectl kustomize k8s/overlays/eks
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  # Everything in base/, with the images pulled from GHCR using the ghcr-pull
+  # secret.
+  - ../ghcr
+  # The default StorageClass, so Postgres's volume claim gets an EBS volume.
+  - storageclass.yaml
+
+patches:
+  # On kind, the gateway is a NodePort that kind-config.yaml maps to
+  # localhost:8081. On EKS, a LoadBalancer Service makes AWS create a public
+  # load balancer for it, on port 80 (the pods still listen on 3000).
+  - target:
+      kind: Service
+      name: gateway
+    patch: |-
+      - op: replace
+        path: /spec/type
+        value: LoadBalancer
+      - op: replace
+        path: /spec/ports/0/port
+        value: 80

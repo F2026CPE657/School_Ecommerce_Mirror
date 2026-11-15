@@ -101,6 +101,92 @@ ensure_secrets() {
   fi
 }
 
+# Creates the "ghcr-pull" secret the GHCR images are pulled with, unless it
+# already exists. It holds a personal access token, so it's never committed:
+# asks for a GitHub username and a classic token with the read:packages
+# scope, or reads them from GHCR_USER and GHCR_TOKEN. See k8s/README.md
+# ("The pull secret").
+PULL_SECRET="ghcr-pull"
+ensure_pull_secret() {
+  if k get secret "$PULL_SECRET" >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "==> Creating the '$PULL_SECRET' secret so the cluster can pull from ghcr.io."
+  local user="${GHCR_USER:-}" token="${GHCR_TOKEN:-}"
+  [ -n "$user" ] || read -rp "    GitHub username: " user
+  [ -n "$token" ] || { read -rsp "    Personal access token (classic, read:packages): " token; echo; }
+  k create secret docker-registry "$PULL_SECRET" \
+    --docker-server=ghcr.io --docker-username="$user" --docker-password="$token" >/dev/null
+}
+
+# --- AWS EKS (up-eks.sh, down-eks.sh) ------------------------------------------
+# The cluster is defined in eks-cluster.yaml; its name and region are read
+# from there so they live in one place.
+EKS_CONFIG="$K8S_DIR/eks-cluster.yaml"
+eks_setting() {
+  sed -n "s/^  $1: *//p" "$EKS_CONFIG" | head -n 1 | tr -d "\"'\r"
+}
+EKS_CLUSTER="$(eks_setting name)"
+EKS_REGION="$(eks_setting region)"
+# The first "- name:" under managedNodeGroups (the addons list has some too).
+EKS_NODEGROUP="$(awk '/^managedNodeGroups:/ { f = 1 } f && /^[[:space:]]*- name:/ { print $3; exit }' "$EKS_CONFIG" | tr -d "\"'\r")"
+# The kubectl context name use_eks_context gives the cluster.
+EKS_CONTEXT="eks-$EKS_CLUSTER"
+
+require_eks_tools() {
+  local tool missing=0
+  for tool in aws eksctl kubectl openssl curl; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      echo "error: '$tool' not found on PATH. See k8s/README.md (Deploying to AWS EKS)." >&2
+      missing=1
+    fi
+  done
+  [ "$missing" -eq 0 ] || exit 1
+  if ! aws sts get-caller-identity >/dev/null 2>&1; then
+    echo "error: the AWS CLI has no working credentials. Run 'aws configure', then check with 'aws sts get-caller-identity'." >&2
+    exit 1
+  fi
+}
+
+# Succeeds if the cluster exists, fails if AWS says it doesn't. Any other
+# error (permissions, network, TLS) stops the script and shows AWS's message,
+# rather than being mistaken for "no cluster".
+eks_cluster_exists() {
+  local out
+  if out="$(aws eks describe-cluster --name "$EKS_CLUSTER" --region "$EKS_REGION" --query cluster.status --output text 2>&1)"; then
+    return 0
+  fi
+  case "$out" in
+    *ResourceNotFoundException*) return 1 ;;
+  esac
+  echo "error: couldn't check for the '$EKS_CLUSTER' EKS cluster:" >&2
+  echo "$out" >&2
+  exit 1
+}
+
+# eks_stack_status <suffix> -- the status of one of eksctl's CloudFormation
+# stacks for this cluster ("cluster", or "nodegroup-<name>"), or nothing if
+# it doesn't exist. eksctl creates the cluster through these stacks, so one
+# can be left behind by a create that failed or was interrupted.
+eks_stack_status() {
+  aws cloudformation describe-stacks --region "$EKS_REGION" --stack-name "eksctl-$EKS_CLUSTER-$1" \
+    --query "Stacks[0].StackStatus" --output text 2>/dev/null || true
+}
+
+# The node group's status (ACTIVE, CREATING, CREATE_FAILED, ...), or nothing
+# if it doesn't exist.
+eks_nodegroup_status() {
+  aws eks describe-nodegroup --cluster-name "$EKS_CLUSTER" --nodegroup-name "$EKS_NODEGROUP" --region "$EKS_REGION" \
+    --query nodegroup.status --output text 2>/dev/null || true
+}
+
+# Adds the cluster to ~/.kube/config as the context "eks-<name>" (whatever
+# eksctl named it), and points this script's k() at it instead of kind.
+use_eks_context() {
+  aws eks update-kubeconfig --name "$EKS_CLUSTER" --region "$EKS_REGION" --alias "$EKS_CONTEXT" >/dev/null
+  KUBE_CONTEXT="$EKS_CONTEXT"
+}
+
 # create_secret <name> <key> <value> [<key> <value> ...]
 # Sends the Secret to kubectl on stdin rather than as arguments or temp files,
 # so the values never show up in the process list or on disk. They're
