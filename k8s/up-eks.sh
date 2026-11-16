@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash k8s/up-eks.sh [--reset-db] -- deploys the images published to GHCR to
+# bash k8s/up-eks.sh [--reset-db] [--open] -- deploys the images published to GHCR to
 # AWS EKS, creating the cluster (eks-cluster.yaml) if it doesn't exist yet.
 # Like up-ghcr.sh, but on EKS, and the gateway gets a public load balancer.
 # Re-run it to pick up newly published images. See k8s/README.md ("Deploying
@@ -7,6 +7,10 @@
 #
 #   --reset-db   empty the database (by default its data is kept, since this
 #                is a hosted deployment)
+#   --open       leave the load balancer open to everyone. By default, if it
+#                has no allowed list yet (the first deploy, or after
+#                allow-ips-eks.sh --open), only this computer's public IP can
+#                reach it; a list set with allow-ips-eks.sh is kept.
 #
 # Also repairs a cluster an interrupted create left without its node group,
 # and stops early, with what to do, if the nodes or the storage add-on
@@ -17,15 +21,22 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-reset_db=0
+reset_db=0 open_lb=0
 for arg in "$@"; do
   case "$arg" in
     --reset-db) reset_db=1 ;;
-    *) echo "usage: bash k8s/up-eks.sh [--reset-db]" >&2; exit 2 ;;
+    --open) open_lb=1 ;;
+    *) echo "usage: bash k8s/up-eks.sh [--reset-db] [--open]" >&2; exit 2 ;;
   esac
 done
 
 require_eks_tools
+
+# Looked up now, so a failed lookup stops the script before anything is
+# deployed rather than leaving the load balancer open.
+if [ "$open_lb" -eq 0 ]; then
+  me="$(my_ip)"
+fi
 
 if eks_cluster_exists; then
   echo "==> Reusing the '$EKS_CLUSTER' EKS cluster ($EKS_REGION)."
@@ -111,6 +122,19 @@ fi
 echo "==> Applying manifests (overlays/eks)..."
 k apply -k "$K8S_DIR/overlays/eks"
 
+# Restrict the load balancer to this computer straight away: on the first
+# deploy, AWS is still creating it, so it never serves anyone else. The
+# manifests don't set loadBalancerSourceRanges, so `apply` above keeps
+# whatever allow-ips-eks.sh set earlier; only an empty list is filled in.
+if [ "$open_lb" -eq 0 ]; then
+  if [ -z "$(k get service gateway -o jsonpath='{.spec.loadBalancerSourceRanges}')" ]; then
+    echo "==> Allowing only this computer ($me) to reach the load balancer (others: bash k8s/allow-ips-eks.sh; everyone: --open)."
+    set_lb_source_ranges "$me/32"
+  else
+    echo "==> Keeping the load balancer's allowed list: $(k get service gateway -o jsonpath='{.spec.loadBalancerSourceRanges[*]}')"
+  fi
+fi
+
 # "latest" never changes name, so `apply` alone doesn't notice a newer image.
 # Restarting starts new pods, which re-check the registry (imagePullPolicy:
 # Always). Skipped on the first deploy, whose pods are already new.
@@ -166,6 +190,8 @@ fi
 
 echo
 echo "==> Deployed to EKS. Storefront: $GATEWAY_URL/   API: $GATEWAY_URL/api"
+ranges="$(k get service gateway -o jsonpath='{.spec.loadBalancerSourceRanges[*]}')"
+echo "    Access:     ${ranges:-everyone (0.0.0.0/0)}   (change: bash k8s/allow-ips-eks.sh)"
 echo "    Pods:       kubectl get pods -n $NAMESPACE --context $KUBE_CONTEXT"
 echo "    Update:     bash k8s/up-eks.sh   (after publishing new images)"
 echo "    Tear down:  bash k8s/down-eks.sh (stops the billing)"
