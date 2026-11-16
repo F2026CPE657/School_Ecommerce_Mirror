@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 
 import type { ListCategories, ProductSummary, SearchProducts } from './api.ts';
 import { App } from './App.tsx';
+import type { ShopCart } from './App.tsx';
 import { loadSession, saveSession } from './auth-api.ts';
 import type { AuthApi, Session } from './auth-api.ts';
 import { LoginPage, RegisterPage } from './AuthPages.tsx';
@@ -96,7 +97,17 @@ export function Storefront({
     if (current) await auth.logout(current).catch(() => undefined);
   }
 
-  const addToCart = useCallback((product: ProductSummary) => cart.add(product.id, 1), [cart.add]);
+  // The cart as the product cards see it: how many of each product, and the
+  // changes they can make.
+  const shopCart = useMemo<ShopCart>(
+    () => ({
+      lines: new Map((cart.cart?.items ?? []).map((i) => [i.productId, { itemId: i.id, quantity: i.quantity }])),
+      add: (product: ProductSummary) => cart.add(product.id, 1),
+      setQuantity: cart.setQuantity,
+      remove: cart.remove,
+    }),
+    [cart.cart, cart.add, cart.setQuantity, cart.remove],
+  );
   const count = cart.cart?.itemCount ?? 0;
   const onAuthPage = view.name === 'login' || view.name === 'register';
   // "Shop" and the logo always open a fresh shop page: every product, no
@@ -188,7 +199,7 @@ export function Storefront({
         </nav>
       </header>
 
-      {view.name === 'shop' && <App key={shopVisit} search={search} categories={categories} onAddToCart={addToCart} />}
+      {view.name === 'shop' && <App key={shopVisit} search={search} categories={categories} cart={shopCart} />}
 
       {view.name === 'cart' && (
         <div className="page">

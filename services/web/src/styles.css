@@ -1524,3 +1524,39 @@ button.chip:hover:not(:disabled) {
     box-shadow: var(--shadow);
   }
 }
+
+/* --- Quantity in cart, on a product card --- */
+
+.card-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 3px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+}
+
+.card-stepper button {
+  width: 34px;
+  height: 32px;
+  padding: 0;
+  font-size: 1.1rem;
+  line-height: 1;
+  border-radius: 6px;
+}
+
+.card-stepper[aria-busy='true'] {
+  opacity: 0.7;
+}
+
+.card-stepper-count {
+  font-size: 0.9rem;
+  color: var(--accent);
+}
+
+.card-stepper-count strong {
+  font-size: 1rem;
+}

@@ -8,6 +8,16 @@ import type { FilterState, NamedSearch } from './Filters.tsx';
 
 export const PAGE_SIZE = 12;
 
+/** What the product cards need from the cart (Storefront builds it from useCart). */
+export interface ShopCart {
+  /** What's in the cart, by product id: the cart line's id and its quantity. */
+  lines: ReadonlyMap<string, { itemId: string; quantity: number }>;
+  /** Each resolves once the cart has changed, or rejects with a message to show. */
+  add: (product: ProductSummary) => Promise<unknown>;
+  setQuantity: (itemId: string, quantity: number) => Promise<unknown>;
+  remove: (itemId: string) => Promise<unknown>;
+}
+
 type Results =
   | { status: 'loading' }
   | { status: 'error'; message: string }
@@ -33,13 +43,13 @@ const BRAND_SCAN_SIZE = 100;
 export function App({
   search,
   categories: listCategories,
-  onAddToCart,
+  cart,
 }: {
   search: SearchProducts;
   /** The category list (PCAT-EXT-03). Without it, there's no category filter. */
   categories?: ListCategories;
-  /** Adds one of the product to the cart; rejects with a message to show. Without it, cards have no button. */
-  onAddToCart?: (product: ProductSummary) => Promise<unknown>;
+  /** The cart. Without it, the cards have no cart buttons. */
+  cart?: ShopCart;
 }) {
   const [input, setInput] = useState('');
   /** What the customer last searched for, as typed (trimmed). */
@@ -296,7 +306,7 @@ export function App({
             <>
               <ul className="grid">
                 {results.data.items.map((product) => (
-                  <ProductCard key={product.id} product={product} onAddToCart={onAddToCart} />
+                  <ProductCard key={product.id} product={product} cart={cart} />
                 ))}
               </ul>
               <Pager data={results.data} onPage={setPage} />
@@ -350,13 +360,7 @@ function Summary({
   return <p className="status">{filtered ? `${totalItems} ${noun}` : `All ${totalItems} ${noun}`}</p>;
 }
 
-function ProductCard({
-  product,
-  onAddToCart,
-}: {
-  product: ProductSummary;
-  onAddToCart?: (product: ProductSummary) => Promise<unknown>;
-}) {
+function ProductCard({ product, cart }: { product: ProductSummary; cart?: ShopCart }) {
   const inStock = product.availability === 'IN_STOCK';
   return (
     <li className={inStock ? 'card' : 'card sold-out'}>
@@ -371,7 +375,7 @@ function ProductCard({
           <span className="price">${product.price}</span>
           <span className={inStock ? 'stock' : 'stock out'}>{inStock ? 'In stock' : 'Out of stock'}</span>
         </div>
-        {onAddToCart && <AddToCart product={product} inStock={inStock} onAdd={onAddToCart} />}
+        {cart && <CartControl product={product} inStock={inStock} cart={cart} />}
       </div>
     </li>
   );
@@ -427,49 +431,69 @@ function Pager({ data, onPage }: { data: PaginatedProducts; onPage: (page: numbe
 }
 
 /** The card's add button: "Adding…", then "Added ✓" for a moment, or the error. */
-function AddToCart({
-  product,
-  inStock,
-  onAdd,
-}: {
-  product: ProductSummary;
-  inStock: boolean;
-  onAdd: (product: ProductSummary) => Promise<unknown>;
-}) {
-  const [state, setState] = useState<{ status: 'idle' | 'busy' | 'added' } | { status: 'error'; message: string }>({
-    status: 'idle',
-  });
+/**
+ * The card's cart control. Not in the cart: "Add to cart". In the cart: a
+ * stepper showing how many, where + adds one, − takes one away, and − at 1
+ * removes it. The quantity comes from the cart itself, so it matches the
+ * cart page and the cart count in the navigation bar.
+ */
+function CartControl({ product, inStock, cart }: { product: ProductSummary; inStock: boolean; cart: ShopCart }) {
+  const line = cart.lines.get(product.id);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
 
-  useEffect(() => {
-    if (state.status !== 'added') return;
-    const timer = setTimeout(() => setState({ status: 'idle' }), 1500);
-    return () => clearTimeout(timer);
-  }, [state]);
-
-  async function add() {
-    setState({ status: 'busy' });
+  async function run(change: () => Promise<unknown>) {
+    setBusy(true);
+    setError(undefined);
     try {
-      await onAdd(product);
-      setState({ status: 'added' });
+      await change();
     } catch (err) {
-      setState({ status: 'error', message: err instanceof Error ? err.message : String(err) });
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
     }
   }
 
   return (
     <>
-      <button
-        type="button"
-        className="add-to-cart"
-        aria-label={`Add ${product.name} to cart`}
-        disabled={!inStock || state.status === 'busy'}
-        onClick={add}
-      >
-        {state.status === 'busy' ? 'Adding…' : state.status === 'added' ? 'Added ✓' : 'Add to cart'}
-      </button>
-      {state.status === 'error' && (
+      {line ? (
+        <div className="card-stepper" role="group" aria-label={`${product.name} in cart`} aria-busy={busy}>
+          <button
+            type="button"
+            aria-label={line.quantity === 1 ? `Remove ${product.name} from cart` : `Remove one ${product.name}`}
+            disabled={busy}
+            onClick={() =>
+              run(() => (line.quantity === 1 ? cart.remove(line.itemId) : cart.setQuantity(line.itemId, line.quantity - 1)))
+            }
+          >
+            −
+          </button>
+          <span className="card-stepper-count" aria-live="polite">
+            <strong>{line.quantity}</strong>
+          </span>
+          <button
+            type="button"
+            aria-label={`Add one more ${product.name}`}
+            disabled={busy || !inStock}
+            onClick={() => run(() => cart.setQuantity(line.itemId, line.quantity + 1))}
+          >
+            +
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          className="add-to-cart"
+          aria-label={`Add ${product.name} to cart`}
+          disabled={!inStock || busy}
+          onClick={() => run(() => cart.add(product))}
+        >
+          {busy ? 'Adding…' : 'Add to cart'}
+        </button>
+      )}
+      {error && (
         <p className="field-error" role="alert">
-          {state.message}
+          {error}
         </p>
       )}
     </>
