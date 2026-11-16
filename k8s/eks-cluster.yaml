@@ -1,0 +1,61 @@
+# The AWS EKS cluster that `bash k8s/up-eks.sh` creates with eksctl (the EKS
+# counterpart of kind-config.yaml). See k8s/README.md ("Deploying to AWS EKS").
+#
+# eksctl only reads this file when it CREATES the cluster. After editing it,
+# recreate the cluster: bash k8s/down-eks.sh && bash k8s/up-eks.sh
+#
+# Cost while it exists: about $0.22/hour (the EKS control plane, one
+# c7i-flex.large node, the gateway's load balancer, and small EBS volumes),
+# billed against the AWS Free plan's credits. Run it only while you need it:
+# bash k8s/down-eks.sh when done, bash k8s/up-eks.sh to bring it back.
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+metadata:
+  # up-eks.sh and down-eks.sh read the name and region from here.
+  name: ecommerce
+  region: us-east-1
+
+# An OIDC provider lets the EBS driver below get its own IAM role (IRSA)
+# instead of borrowing the nodes' permissions.
+iam:
+  withOIDC: true
+
+addons:
+  - name: vpc-cni
+  - name: coredns
+  - name: kube-proxy
+  # Provisions EBS volumes for PersistentVolumeClaims: Postgres's data volume
+  # (base/database.yaml) stays Pending without it. overlays/eks adds the
+  # default StorageClass that uses it.
+  - name: aws-ebs-csi-driver
+    wellKnownPolicies:
+      ebsCSIController: true
+
+# Keep the managed node group and add-ons below. eksctl warns that a future
+# release turns on EKS Auto Mode by default, which would skip both.
+autoModeConfig:
+  enabled: false
+
+managedNodeGroups:
+  # up-eks.sh reads the node group's name from here (the first "- name:"
+  # under managedNodeGroups).
+  - name: workers
+    # AWS Free plan accounts can only launch free-tier eligible types; list
+    # them with:
+    #   aws ec2 describe-instance-types --region us-east-1 --filters Name=free-tier-eligible,Values=true --query "InstanceTypes[].InstanceType"
+    # c7i-flex.large (2 vCPU, 4 GiB) is the smallest one that fits:
+    #   - x86: the "Publish images" workflow builds amd64 images, so ARM
+    #     types (t4g) fail with "exec format error".
+    #   - EKS caps pods per node by instance size: a .large holds 29, enough
+    #     for the 7 app pods, the system pods, and a second copy of each
+    #     during a rollout. t3.small holds 11 and *.micro only 4.
+    # m7i-flex.large (8 GiB) works too, for a little more.
+    #
+    # Changing it here only affects a NEW node group: recreate the cluster
+    # (bash k8s/down-eks.sh && bash k8s/up-eks.sh).
+    instanceType: c7i-flex.large
+    # One node: the cluster only runs for demos and testing.
+    desiredCapacity: 1
+    minSize: 1
+    maxSize: 1
+    volumeSize: 20

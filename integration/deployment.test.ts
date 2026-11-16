@@ -83,7 +83,7 @@ describe('GET /health/services', () => {
     // On failure, show which service is unhappy rather than just "503 != 200".
     expect(body, JSON.stringify(body, null, 2)).toMatchObject({ status: 'ok' });
     expect(res.status).toBe(200);
-    expect(body.services.map((s) => s.service)).toEqual(['auth', 'product-search', 'cart', 'checkout']);
+    expect(body.services.map((s) => s.service)).toEqual(['auth', 'product-search', 'cart', 'checkout', 'web']);
     for (const service of body.services) {
       expect(service, service.service).toMatchObject({ live: true, ready: true });
     }
@@ -101,11 +101,42 @@ describe('internal routes through the gateway', () => {
     ['GET', '/internal/carts/current'],
     ['GET', `/internal/products/${id}`],
     ['POST', `/internal/orders/${id}/status`],
+    ['GET', `/api/internal/products/${id}`],
+    ['GET', '/api/internal/carts/current'],
   ])('%s %s returns 404 RESOURCE_NOT_FOUND', async (method, path) => {
     const res = await call(path, { method, headers: { 'X-Internal-Key': 'guessed' } });
     const body = await expectJson<{ error: { code: string } }>(res, 404);
 
     expect(body.error.code).toBe('RESOURCE_NOT_FOUND');
+  });
+});
+
+// The storefront through the gateway: everything outside /api comes from the
+// web service. Not an STP v1.1 test case.
+describe('storefront pages through the gateway', () => {
+  it('serves the page at /', async () => {
+    const res = await get('/');
+    const html = await res.text();
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('text/html');
+    expect(html).toContain('<div id="root">');
+  });
+
+  it("serves the page's script", async () => {
+    const html = await (await get('/')).text();
+    const script = /<script[^>]+src="([^"]+)"/.exec(html)?.[1];
+    expect(script, 'no <script src> in the page').toBeDefined();
+
+    const res = await get(script!);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('javascript');
+  });
+
+  it('does not serve the API without /api', async () => {
+    const res = await get('/products');
+
+    expect(res.status).toBe(404);
   });
 });
 
@@ -120,7 +151,7 @@ const ADDRESS = {
 /** The first product a PCAT-EXT-01 search finds. */
 async function findProduct(query: string): Promise<string> {
   const body = await expectJson<{ items: { id: string }[] }>(
-    await get(`/products?query=${encodeURIComponent(query)}`),
+    await get(`/api/products?query=${encodeURIComponent(query)}`),
     200,
   );
   expect(body.items.length).toBeGreaterThan(0);
@@ -129,15 +160,15 @@ async function findProduct(query: string): Promise<string> {
 
 /** CHK-EXT-01, 03, 04, 05 with the given credential headers; returns the 201 confirmation. */
 async function checkOut(auth: Record<string, string>, extra: Record<string, unknown> = {}) {
-  await expectJson(await send('POST', '/checkout/address', { address: ADDRESS, ...extra }, auth), 200);
+  await expectJson(await send('POST', '/api/checkout/address', { address: ADDRESS, ...extra }, auth), 200);
   await expectJson(
-    await send('POST', '/checkout/payment-method', { method: 'CARD', paymentToken: 'tok_visa' }, auth),
+    await send('POST', '/api/checkout/payment-method', { method: 'CARD', paymentToken: 'tok_visa' }, auth),
     200,
   );
-  const summary = await expectJson<{ summaryVersion: string }>(await get('/checkout/summary', auth), 200);
+  const summary = await expectJson<{ summaryVersion: string }>(await get('/api/checkout/summary', auth), 200);
   const res = await send(
     'POST',
-    '/checkout/confirm',
+    '/api/checkout/confirm',
     { summaryVersion: summary.summaryVersion },
     { ...auth, 'Idempotency-Key': randomUUID() },
   );
@@ -152,13 +183,13 @@ describe('shopping through the gateway', () => {
     const email = `it-${randomUUID()}@example.com`;
     const password = 'Gr0cery!Run';
 
-    await expectJson(await send('POST', '/auth/register', { email, password, displayName: 'Integration' }), 201);
-    const login = await expectJson<{ accessToken: string }>(await send('POST', '/auth/login', { email, password }), 200);
+    await expectJson(await send('POST', '/api/auth/register', { email, password, displayName: 'Integration' }), 201);
+    const login = await expectJson<{ accessToken: string }>(await send('POST', '/api/auth/login', { email, password }), 200);
     const auth = { Authorization: `Bearer ${login.accessToken}` };
 
     const productId = await findProduct('banana');
     const cart = await expectJson<{ items: { productId: string; quantity: number }[] }>(
-      await send('POST', '/cart/items', { productId, quantity: 1 }, auth),
+      await send('POST', '/api/cart/items', { productId, quantity: 1 }, auth),
       201,
     );
     expect(cart.items).toEqual([expect.objectContaining({ productId, quantity: 1 })]);
@@ -167,7 +198,7 @@ describe('shopping through the gateway', () => {
     expect(body.status).toBe('PLACED');
     expect(res.headers.get('location')).toContain(body.orderId);
 
-    const order = await expectJson<{ orderId?: string; id?: string }>(await get(`/orders/${body.orderId}`, auth), 200);
+    const order = await expectJson<{ orderId?: string; id?: string }>(await get(`/api/orders/${body.orderId}`, auth), 200);
     expect(order.orderId ?? order.id).toBe(body.orderId);
   });
 
@@ -177,14 +208,14 @@ describe('shopping through the gateway', () => {
   // (partial: through the Gateway, with its CORS policy exposing the header)
   it('guest: the cart session token comes back through the gateway and checks out', async () => {
     const productId = await findProduct('cheddar');
-    const first = await send('POST', '/cart/items', { productId, quantity: 1 }, { Origin: 'https://shop.example' });
+    const first = await send('POST', '/api/cart/items', { productId, quantity: 1 }, { Origin: 'https://shop.example' });
     await expectJson(first, 201);
     const token = first.headers.get('x-cart-session-token');
     expect(token).toBeTruthy();
     expect(first.headers.get('access-control-expose-headers')).toBe('X-Cart-Session-Token');
 
     const guest = { 'X-Cart-Session-Token': token! };
-    const cart = await expectJson<{ items: { productId: string }[] }>(await get('/cart', guest), 200);
+    const cart = await expectJson<{ items: { productId: string }[] }>(await get('/api/cart', guest), 200);
     expect(cart.items.map((i) => i.productId)).toEqual([productId]);
 
     const { body } = await checkOut(guest, { contactEmail: 'guest@example.com' });

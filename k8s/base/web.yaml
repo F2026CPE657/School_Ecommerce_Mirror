@@ -1,0 +1,68 @@
+# The web storefront: the built React pages, served by a small Express server
+# (services/web). Only reachable inside the cluster, at http://web:3000; the
+# browser gets the pages through the gateway (http://localhost:8081/), which
+# sends every GET outside /api here. Same pattern as gateway.yaml, which
+# explains each part.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: web
+          # Built from the root Dockerfile (SERVICE=web), whose build stage
+          # runs `vite build`; the image holds only the built pages and the
+          # server.
+          image: ecommerce/web:kind
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 3000
+          # No env, database settings, or secrets: it serves static files and
+          # calls nothing. (The page itself calls the API, from the browser,
+          # through the gateway under /api.)
+          #
+          # /ready has nothing to check (no database), so it's ready as soon
+          # as it's live.
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          # Static files only: about 52Mi in use after a few hundred requests,
+          # so a lower limit than the other services.
+          resources:
+            requests: { cpu: 25m, memory: 64Mi }
+            limits: { memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+spec:
+  selector:
+    app: web
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http

@@ -110,11 +110,16 @@ services:
       - product-search
       - cart
       - checkout
+      - web
+    # The gateway serves the API under /api (to the four domain services) and
+    # the storefront's pages everywhere else (WEB_URL), so the whole site is
+    # at http://localhost:8080.
     environment:
       AUTH_URL: http://auth:3000
       PRODUCT_SEARCH_URL: http://product-search:3000
       CART_URL: http://cart:3000
       CHECKOUT_URL: http://checkout:3000
+      WEB_URL: http://web:3000
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-100}
       RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-60000}
   auth:
@@ -178,6 +183,16 @@ services:
       JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:-}
       INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
       CHECKOUT_DB_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/integrationdb
+  # The storefront's built pages (the Dockerfile's build stage runs vite
+  # build). Not the shared integration-service settings: it has no database
+  # and needs no keys, so it gets no environment and doesn't wait for postgres.
+  # Reached through the gateway (http://localhost:8080/).
+  web:
+    profiles: ["integration"]
+    build:
+      context: ..
+      args:
+        SERVICE: web
 
 volumes:
   ecommerce-node-modules:

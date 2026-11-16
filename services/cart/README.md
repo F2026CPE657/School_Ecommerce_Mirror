@@ -149,9 +149,9 @@ curl -s "${SERVICE[@]}" localhost:3003/internal/carts/current | jq   # no custom
 | Stop Product Search (Ctrl+C in its terminal), then add an item | `502 DEPENDENCY_UNAVAILABLE` |
 
 #### Through the API Gateway
-The blocks above talk to Cart directly on port 3003. In the integration deployment (`npm run integrate`) only the Gateway is published, at `http://localhost:8080`, and it routes `/cart` to Cart: use the same requests with `localhost:8080` in place of `localhost:3003` (and `localhost:8080/auth/...` for `login`). `/internal/carts/current` is not routed there (`404 RESOURCE_NOT_FOUND`), and more than `RATE_LIMIT_MAX` (default 100) requests per minute from one IP, across all routed endpoints, get `429 RATE_LIMITED`.
+The blocks above talk to Cart directly on port 3003. In the integration deployment (`npm run integrate`) only the Gateway is published, at `http://localhost:8080`, and it routes `/api/cart` to Cart's `/cart`: use the same requests with `localhost:8080/api` in place of `localhost:3003` (and `localhost:8080/api/auth/...` for `login`). `/internal/carts/current` is not routed there (`404 RESOURCE_NOT_FOUND`), and more than `RATE_LIMIT_MAX` (default 100) requests per minute from one IP, across all routed endpoints, get `429 RATE_LIMITED`.
 ```bash
-curl -si localhost:8080/cart | grep -i x-cart-session-token
+curl -si localhost:8080/api/cart | grep -i x-cart-session-token
 ```
 
 #### Looking at the data

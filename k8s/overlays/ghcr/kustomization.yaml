@@ -29,6 +29,9 @@ images:
   - name: ecommerce/checkout
     newName: ghcr.io/f2026cpe657/ecommerce-checkout
     newTag: latest
+  - name: ecommerce/web
+    newName: ghcr.io/f2026cpe657/ecommerce-web
+    newTag: latest
   - name: ecommerce/database
     newName: ghcr.io/f2026cpe657/ecommerce-database
     newTag: latest

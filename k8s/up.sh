@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash k8s/up.sh [--keep-db] -- builds the six images and deploys them to a
+# bash k8s/up.sh [--keep-db] -- builds the seven images and deploys them to a
 # local kind cluster, creating the cluster if it doesn't exist yet. Safe to
 # re-run after code changes: it rebuilds, redeploys, and resets the database.
 #
@@ -84,7 +84,7 @@ if ! print_status; then
 fi
 
 echo
-echo "==> Deployed. Gateway: $GATEWAY_URL"
+echo "==> Deployed. Storefront: $GATEWAY_URL/   API: $GATEWAY_URL/api"
 echo "    Status:        bash k8s/status.sh"
 echo "    Reset the db:  bash k8s/reset-db.sh"
 echo "    Tear down:     bash k8s/down.sh"

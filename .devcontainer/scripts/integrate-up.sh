@@ -55,5 +55,5 @@ fi
 
 echo "==> Dev deployment is up."
 echo "    From the dev container: http://gateway:3000 (and http://auth:3000, ...)"
-echo "    From the host:          http://localhost:8080"
+echo "    From the host:          http://localhost:8080 (the storefront; the API is under /api)"
 echo "    Stop it with:           npm run integrate:down"

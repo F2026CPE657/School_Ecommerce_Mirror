@@ -6,15 +6,16 @@ import { CART_SESSION_TOKEN_HEADER, errorHandler, notFoundHandler } from '@ecomm
 
 import { DEFAULT_RATE_LIMIT } from './config.ts';
 import type { RateLimitConfig } from './config.ts';
-import { PROXY_TIMEOUT_MS, proxy, resolveRoute } from './proxy.ts';
+import { PROXY_TIMEOUT_MS, proxy, resolveRoute, resolveWebRoute } from './proxy.ts';
 import { rateLimiter } from './rate-limit.ts';
 import { checkHealth } from './services.ts';
 import type { Service } from './services.ts';
 
 // API Gateway app (SDD §4.5.1): the single public entry point (SRS §3.1.1).
-// Routes client requests to the four domain services (never /internal/*),
-// rate-limits them per source IP, sets the CORS policy, and reports its own
-// and every service's health (availability monitoring, SRS §3.6.2). No SRS
+// Routes API requests (/api/*) to the four domain services (never
+// /internal/*) and rate-limits them per source IP, serves the storefront's
+// pages from the web service, sets the CORS policy, and reports its own and
+// every service's health (availability monitoring, SRS §3.6.2). No SRS
 // functional requirement of its own. TLS is terminated by the server it runs
 // in (server.ts).
 
@@ -72,22 +73,34 @@ export function createApp({
     res.status(ok ? 200 : 503).json({ status: ok ? 'ok' : 'degraded', services: results });
   });
 
-  // Public routes (proxy.ts ROUTES): rate limit, read the raw body, forward.
-  // Anything else -- including /internal/* -- falls through to the 404.
+  // Public API routes (/api + proxy.ts ROUTES): rate limit, read the raw
+  // body, forward without the /api prefix.
   const routed = express.Router();
   routed.use(
     rateLimiter({ ...rateLimit, now }),
     express.raw({ type: () => true, limit: MAX_BODY_BYTES }),
     proxy(fetchFn, proxyTimeoutMs),
   );
+  // The storefront's pages and files (GET/HEAD only): forwarded to the web
+  // service as-is. Not rate limited: they're static and the same for everyone,
+  // and one page load is several requests, which would eat into the API budget.
+  const pages = proxy(fetchFn, proxyTimeoutMs);
   app.use((req: Request, res: Response, next: NextFunction) => {
     const route = resolveRoute(req.originalUrl, services);
-    if (!route) {
-      next();
+    if (route) {
+      res.locals.route = route;
+      routed(req, res, next);
       return;
     }
-    res.locals.route = route;
-    routed(req, res, next);
+    const page = req.method === 'GET' || req.method === 'HEAD' ? resolveWebRoute(req.originalUrl, services) : undefined;
+    if (page) {
+      res.locals.route = page;
+      pages(req, res, next).catch(next);
+      return;
+    }
+    // Anything else -- unrouted /api paths, /internal/*, other methods --
+    // falls through to the 404.
+    next();
   });
 
   app.use(notFoundHandler);

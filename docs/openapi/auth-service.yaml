@@ -60,11 +60,12 @@ externalDocs:
   url: "../icd/auth-service.md"
 
 servers:
-  - url: http://localhost:8080
+  - url: http://localhost:8080/api
     description: >
       API Gateway (public entry point, integration environment, SDD §2.3,
-      §4.5.1). The Gateway routes /auth/* to the Auth Service (ICD §4.1) and
-      answers /internal/* with 404 RESOURCE_NOT_FOUND. It serves HTTPS (TLS
+      §4.5.1). The Gateway routes /api/auth/* to the Auth Service's /auth/*
+      (ICD §4.1), dropping the /api prefix, and answers /internal/* with 404
+      RESOURCE_NOT_FOUND. It serves HTTPS (TLS
       1.2+) only when TLS_CERT_PATH and TLS_KEY_PATH are set (use https://
       then); otherwise plain HTTP, for development only. Production
       deployments terminate TLS 1.2+ at the Gateway (ICD §7.1).
