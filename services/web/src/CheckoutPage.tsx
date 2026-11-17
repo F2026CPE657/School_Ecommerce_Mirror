@@ -32,6 +32,20 @@ import type { CardDetails, PaymentSdk } from './payment-sdk.ts';
 
 type Step = 'ADDRESS' | 'PAYMENT' | 'REVIEW' | 'DONE';
 
+/**
+ * Shown on every step: the store is a class project, so nobody should type
+ * real personal or payment details into it. Not dismissible.
+ */
+export function DemoWarning() {
+  return (
+    <aside className="demo-warning" role="note" aria-label="School project notice">
+      <strong>This is a school project, not a real store.</strong> Don't enter real personal
+      information: use a made-up name, address, and email, and one of the test cards on the
+      payment step. Nothing is shipped and no payment is made.
+    </aside>
+  );
+}
+
 /** A message for the top of the current step. `cart` adds a link back to the cart. */
 type Banner = { message: string; tone: 'error' | 'info'; cart?: boolean };
 
@@ -119,6 +133,7 @@ export function CheckoutPage({
   return (
     <main className="checkout-page">
       <h2>Checkout</h2>
+      <DemoWarning />
       <Progress step={step} onGo={(s) => go(s)} />
 
       {banner && (

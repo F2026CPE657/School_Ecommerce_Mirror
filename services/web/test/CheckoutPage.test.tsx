@@ -136,6 +136,19 @@ describe('guest checkout', () => {
     expect(handlers.onCreateAccount).toHaveBeenCalledWith('guest@example.com');
   });
 
+  it('warns on every step not to enter real details', async () => {
+    renderCheckout(fakeApi());
+    const warning = () => screen.getByRole('note', { name: 'School project notice' });
+
+    expect(warning().textContent).toContain('This is a school project, not a real store.');
+    await toPayment();
+    expect(warning().textContent).toContain("Don't enter real personal information");
+    fireEvent.click(screen.getByRole('radio', { name: 'Digital wallet' }));
+    click('Continue with digital wallet');
+    await screen.findByRole('heading', { name: 'Review your order' });
+    expect(warning()).toBeTruthy();
+  });
+
   it('checks the address before sending it', async () => {
     const api = fakeApi();
     renderCheckout(api);
