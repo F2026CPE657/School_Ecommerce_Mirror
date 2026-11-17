@@ -1,8 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { CSSProperties, FormEvent } from 'react';
+import type { FormEvent } from 'react';
 
 import { loadCategoryTree } from './api.ts';
-import type { CategoryNode, ListCategories, PaginatedProducts, ProductSummary, SearchProducts } from './api.ts';
+import { ProductDialog } from './ProductDialog.tsx';
+import { ProductImage } from './ProductImage.tsx';
+
+export { PLACEHOLDER_IMAGE } from './ProductImage.tsx';
+import type {
+  CategoryNode,
+  GetProduct,
+  ListCategories,
+  PaginatedProducts,
+  ProductSummary,
+  SearchProducts,
+} from './api.ts';
 import { ActiveFilters, activeFilterCount, FilterPanel, matchBrand, matchCategory, SortSelect } from './Filters.tsx';
 import type { FilterState, NamedSearch } from './Filters.tsx';
 
@@ -31,7 +42,7 @@ const BRAND_SCAN_SIZE = 100;
  * Opens on the whole catalog; a search or a filter change replaces it and
  * goes back to page 1. Sort order is always offered (FR-2.10); the filters --
  * category (with its subcategories), price range, brand (FR-2.3, FR-2.4) --
- * appear once the customer has searched.
+ * appear once the customer has searched, or any time with the Filters button.
  *
  * A search for a category's name ("cheese", "dairy", "fruit") shows that
  * category, subcategories included, and a search for a brand's name
@@ -43,11 +54,14 @@ const BRAND_SCAN_SIZE = 100;
 export function App({
   search,
   categories: listCategories,
+  details,
   cart,
 }: {
   search: SearchProducts;
   /** The category list (PCAT-EXT-03). Without it, there's no category filter. */
   categories?: ListCategories;
+  /** A product's details (PCAT-EXT-02). Without it, cards don't open. */
+  details?: GetProduct;
   /** The cart. Without it, the cards have no cart buttons. */
   cart?: ShopCart;
 }) {
@@ -63,8 +77,13 @@ export function App({
   const [results, setResults] = useState<Results>({ status: 'loading' });
   const [tree, setTree] = useState<CategoryNode[]>();
   const [brands, setBrands] = useState<string[]>([]);
-  // On narrow screens the filters fold away behind a button.
-  const [filtersOpen, setFiltersOpen] = useState(false);
+  /** The product whose details are open, if any. */
+  const [opened, setOpened] = useState<ProductSummary>();
+  /**
+   * Whether the filter panel shows: 'auto' shows it while there's a search,
+   * 'open' / 'closed' are the customer's choice with the Filters button.
+   */
+  const [panel, setPanel] = useState<'auto' | 'open' | 'closed'>('auto');
 
   useEffect(() => {
     // Ignore a response that arrives after a newer search has started.
@@ -160,6 +179,8 @@ export function App({
     }
     setTerm(next);
     setPage(1);
+    // A new search shows the filters again, even if they were closed.
+    if (panel === 'closed') setPanel('auto');
 
     // A category or brand set by an earlier named search doesn't carry over.
     const kept = withoutNamed(filters);
@@ -202,22 +223,23 @@ export function App({
   }
 
   /**
-   * Clears every filter and the sort order, back to the plain results for
-   * the words searched. A category or brand the search named is cleared too,
-   * so "cheese" then searches product names for "cheese".
+   * Back to every product: clears every filter, the sort order, and the
+   * search. The filter panel stays open, ready for new filters.
    */
   function resetFilters() {
-    if (named) {
-      setQuery(term);
-      setNamed(undefined);
-    }
+    setInput('');
+    setTerm('');
+    setQuery('');
+    setNamed(undefined);
     setFilters({});
     setPage(1);
+    setPanel('open');
   }
 
   const filterCount = activeFilterCount(filters);
-  // Anything for Reset to clear: a filter (including one a search named) or a sort order.
-  const canReset = filterCount > 0 || Boolean(filters.sort);
+  const showFilters = panel === 'open' || (panel === 'auto' && Boolean(term));
+  // Anything for Reset to clear: a filter, a sort order, or a search.
+  const canReset = filterCount > 0 || Boolean(filters.sort) || Boolean(term);
   // Filters beyond what the search named, for the result count's wording.
   const extraFilters = filterCount - (showingNamed ? 1 : 0);
   // "in Dairy" / "from Oatly", for the result count.
@@ -225,6 +247,16 @@ export function App({
 
   return (
     <div className="page">
+      {opened && details && (
+        <ProductDialog
+          product={opened}
+          details={details}
+          cartControl={
+            cart ? (inStock: boolean) => <CartControl product={opened} inStock={inStock} cart={cart} /> : undefined
+          }
+          onClose={() => setOpened(undefined)}
+        />
+      )}
       <header className={term ? 'hero compact' : 'hero'}>
         <div className="hero-text">
           <h1>{term ? 'Find your groceries' : 'Fresh groceries, delivered to your door'}</h1>
@@ -246,17 +278,9 @@ export function App({
         </form>
       </header>
 
-      <div className={term ? 'shop-layout' : 'shop-layout no-filters'}>
-        {term && (
-          <aside className={filtersOpen ? 'filter-sidebar open' : 'filter-sidebar'} aria-label="Filters">
-            <button
-              type="button"
-              className="secondary filters-toggle"
-              aria-expanded={filtersOpen}
-              onClick={() => setFiltersOpen(!filtersOpen)}
-            >
-              Filters{filterCount > 0 ? ` (${filterCount})` : ''}
-            </button>
+      <div className={showFilters ? 'shop-layout' : 'shop-layout no-filters'}>
+        {showFilters && (
+          <aside id="filter-panel" className="filter-sidebar" aria-label="Filters">
             <FilterPanel
               filters={filters}
               onChange={changeFilters}
@@ -276,11 +300,26 @@ export function App({
               scope={scope}
               filtered={extraFilters > 0}
             />
-            <SortSelect
-              sort={filters.sort}
-              hasQuery={Boolean(query)}
-              onChange={(sort) => changeFilters({ ...filters, sort })}
-            />
+            <div className="results-tools">
+              <button
+                type="button"
+                className="secondary filters-button"
+                aria-expanded={showFilters}
+                aria-controls="filter-panel"
+                onClick={() => setPanel(showFilters ? 'closed' : 'open')}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 6h16M7 12h10M10 18h4" />
+                </svg>
+                {showFilters ? 'Hide filters' : 'Filters'}
+                {filterCount > 0 && <span className="badge">{filterCount}</span>}
+              </button>
+              <SortSelect
+                sort={filters.sort}
+                hasQuery={Boolean(query)}
+                onChange={(sort) => changeFilters({ ...filters, sort })}
+              />
+            </div>
           </div>
           {showingNamed && (
             <p className="search-note">
@@ -292,21 +331,24 @@ export function App({
               </button>
             </p>
           )}
-          {term && (
-            <ActiveFilters
-              filters={filters}
-              categoryName={(id) => categoryNames.get(id)}
-              onChange={changeFilters}
-              onReset={resetFilters}
-              canReset={canReset}
-            />
-          )}
+          <ActiveFilters
+            filters={filters}
+            categoryName={(id) => categoryNames.get(id)}
+            onChange={changeFilters}
+            onReset={resetFilters}
+            canReset={canReset}
+          />
           {results.status === 'loading' && <SkeletonGrid />}
           {results.status === 'done' && (
             <>
               <ul className="grid">
                 {results.data.items.map((product) => (
-                  <ProductCard key={product.id} product={product} cart={cart} />
+                  <ProductCard
+                    key={product.id}
+                    product={product}
+                    cart={cart}
+                    onOpen={details ? () => setOpened(product) : undefined}
+                  />
                 ))}
               </ul>
               <Pager data={results.data} onPage={setPage} />
@@ -360,17 +402,45 @@ function Summary({
   return <p className="status">{filtered ? `${totalItems} ${noun}` : `All ${totalItems} ${noun}`}</p>;
 }
 
-function ProductCard({ product, cart }: { product: ProductSummary; cart?: ShopCart }) {
+function ProductCard({
+  product,
+  cart,
+  onOpen,
+}: {
+  product: ProductSummary;
+  cart?: ShopCart;
+  /** Opens the product's details; its picture and name are the way in. */
+  onOpen?: () => void;
+}) {
   const inStock = product.availability === 'IN_STOCK';
+  const media = (
+    <>
+      <ProductImage url={product.primaryImageUrl} name={product.name} />
+      {!inStock && <span className="media-badge">Sold out</span>}
+    </>
+  );
   return (
     <li className={inStock ? 'card' : 'card sold-out'}>
-      <div className="card-media">
-        <ProductImage url={product.primaryImageUrl} name={product.name} />
-        {!inStock && <span className="media-badge">Sold out</span>}
-      </div>
+      {onOpen ? (
+        // The picture repeats the name's link for the mouse; keyboard and
+        // screen-reader users get the one on the name.
+        <button type="button" className="card-media card-open" tabIndex={-1} aria-hidden="true" onClick={onOpen}>
+          {media}
+        </button>
+      ) : (
+        <div className="card-media">{media}</div>
+      )}
       <div className="card-body">
         <p className="card-brand">{product.brand}</p>
-        <h2 className="card-name">{product.name}</h2>
+        <h2 className="card-name">
+          {onOpen ? (
+            <button type="button" className="card-title" aria-haspopup="dialog" onClick={onOpen}>
+              {product.name}
+            </button>
+          ) : (
+            product.name
+          )}
+        </h2>
         <div className="card-foot">
           <span className="price">${product.price}</span>
           <span className={inStock ? 'stock' : 'stock out'}>{inStock ? 'In stock' : 'Out of stock'}</span>
@@ -379,38 +449,6 @@ function ProductCard({ product, cart }: { product: ProductSummary; cart?: ShopCa
       </div>
     </li>
   );
-}
-
-/** The shared image for products without one (public/images/products/placeholder.svg). */
-export const PLACEHOLDER_IMAGE = `${import.meta.env.BASE_URL}images/products/placeholder.svg`;
-
-/**
- * The product's image. A product with none, or whose image won't load, gets
- * the shared placeholder image; if even that won't load, a tile with the
- * product's initial.
- */
-function ProductImage({ url, name }: { url: string | null; name: string }) {
-  // 0: the product's own image, 1: the placeholder, 2: the initial.
-  const [fallback, setFallback] = useState(url ? 0 : 1);
-  if (fallback === 2) {
-    return (
-      // A soft colour per product, so these tiles don't all look alike.
-      <div
-        className="card-image initial"
-        aria-hidden="true"
-        style={{ '--hue': (name.charCodeAt(0) * 47 + name.length * 13) % 360 } as CSSProperties}
-      >
-        {name.charAt(0)}
-      </div>
-    );
-  }
-  if (fallback === 1) {
-    // Decorative: the product's name is right below it.
-    return (
-      <img className="card-image placeholder" src={PLACEHOLDER_IMAGE} alt="" onError={() => setFallback(2)} />
-    );
-  }
-  return <img className="card-image" src={url!} alt={name} onError={() => setFallback(1)} />;
 }
 
 function Pager({ data, onPage }: { data: PaginatedProducts; onPage: (page: number) => void }) {

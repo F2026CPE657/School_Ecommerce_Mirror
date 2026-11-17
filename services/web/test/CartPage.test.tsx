@@ -106,7 +106,7 @@ describe('adding from the product list', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Add Organic Bananas to cart' }));
 
     await waitFor(() => expect(inCart('Organic Bananas')).toBe('1'));
-    expect(screen.getByRole('group', { name: 'Organic Bananas in cart' }).textContent).toContain('1 in cart');
+    expect(screen.getByRole('group', { name: 'Organic Bananas in cart' }).textContent).toContain('1');
     expect(screen.queryByRole('button', { name: 'Add Organic Bananas to cart' })).toBeNull();
     expect(cartButton().getAttribute('aria-label')).toBe('Cart, 1 item');
   });

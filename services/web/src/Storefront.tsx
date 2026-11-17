@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 
-import type { ListCategories, ProductSummary, SearchProducts } from './api.ts';
+import type { GetProduct, ListCategories, ProductSummary, SearchProducts } from './api.ts';
 import { App } from './App.tsx';
 import type { ShopCart } from './App.tsx';
 import { loadSession, saveSession } from './auth-api.ts';
@@ -36,6 +36,7 @@ export type MakeApi<T> = (creds: ShopperCredentials) => T;
 export function Storefront({
   search,
   categories,
+  product,
   auth,
   cart: makeCartApi = httpCartApi,
   checkout: makeCheckoutApi = httpCheckoutApi,
@@ -45,6 +46,8 @@ export function Storefront({
   search: SearchProducts;
   /** The category list for the search filters (optional). */
   categories?: ListCategories;
+  /** One product's details, shown when its card is clicked (optional). */
+  product?: GetProduct;
   auth: AuthApi;
   /** Pass stable functions: a new one rebuilds the client (and reloads the cart). */
   cart?: MakeApi<CartApi>;
@@ -199,7 +202,7 @@ export function Storefront({
         </nav>
       </header>
 
-      {view.name === 'shop' && <App key={shopVisit} search={search} categories={categories} cart={shopCart} />}
+      {view.name === 'shop' && <App key={shopVisit} search={search} categories={categories} details={product} cart={shopCart} />}
 
       {view.name === 'cart' && (
         <div className="page">

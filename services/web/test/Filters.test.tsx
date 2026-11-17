@@ -313,7 +313,7 @@ describe('combining and clearing filters', () => {
     fireEvent.click(screen.getByRole('button', { name: '$4 – $6' }));
     await shows('3 products for “o”');
     fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
-    await shows('11 products for “o”');
+    await shows('All 11 products');
     expect((screen.getByRole('radio', { name: 'All categories' }) as HTMLInputElement).checked).toBe(true);
   });
 
@@ -331,39 +331,39 @@ describe('combining and clearing filters', () => {
 describe('reset filters', () => {
   const reset = () => screen.getByRole('button', { name: 'Reset filters' }) as HTMLButtonElement;
 
-  it('is disabled until something is set, then clears category, price, brand and sort but keeps the search', async () => {
+  it('clears category, price, brand, sort and the search, showing every product', async () => {
     const searchFn = renderShop();
     await searchEverything();
-    expect(reset().disabled).toBe(true);
 
     fireEvent.change(screen.getByLabelText('Sort by'), { target: { value: 'price_asc' } });
     fireEvent.click(screen.getByRole('radio', { name: 'Produce' }));
     fireEvent.click(screen.getByRole('button', { name: '$2 – $4' }));
     fireEvent.change(screen.getByLabelText('Brand'), { target: { value: 'FreshFarms' } });
     await shows('1 product for “o”');
-    expect(reset().disabled).toBe(false);
 
     fireEvent.click(reset());
 
-    await shows('11 products for “o”');
+    await shows('All 11 products');
     const after = lastSearch(searchFn);
-    expect(after?.query).toBe('o');
-    expect([after?.category, after?.priceMin, after?.priceMax, after?.brand, after?.sort]).toEqual([
+    expect([after?.query, after?.category, after?.priceMin, after?.priceMax, after?.brand, after?.sort]).toEqual([
+      undefined,
       undefined,
       undefined,
       undefined,
       undefined,
       undefined,
     ]);
+    expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('');
+    // The panel stays open for new filters.
     expect((screen.getByRole('radio', { name: 'All categories' }) as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByLabelText('Brand') as HTMLSelectElement).value).toBe('');
     expect((screen.getByLabelText('Sort by') as HTMLSelectElement).value).toBe('');
     expect(reset().disabled).toBe(true);
   });
 
   it('works for a sort order alone', async () => {
     renderShop();
-    await searchEverything();
+    await shows('All 11 products');
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
 
     fireEvent.change(screen.getByLabelText('Sort by'), { target: { value: 'price_desc' } });
     expect(reset().disabled).toBe(false);
@@ -374,7 +374,8 @@ describe('reset filters', () => {
 
   it('clears typed prices that were never applied', async () => {
     renderShop();
-    await searchEverything();
+    await shows('All 11 products');
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
 
     fireEvent.change(screen.getByLabelText('Minimum price'), { target: { value: '3' } });
     expect(reset().disabled).toBe(false);
@@ -384,16 +385,15 @@ describe('reset filters', () => {
     expect(reset().disabled).toBe(true);
   });
 
-  it('clears a category the search named, searching the words as text', async () => {
+  it('clears a category the search named, showing every product', async () => {
     renderShop();
     await searchEverything();
     searchFor('cheese');
     await shows('2 products in Cheese');
-    expect(reset().disabled).toBe(false);
 
     fireEvent.click(reset());
 
-    await shows('1 product for “cheese”');
+    await shows('All 11 products');
     expect(screen.queryByText(/Showing the/)).toBeNull();
   });
 
@@ -405,8 +405,7 @@ describe('reset filters', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
 
-    await shows('1 product for “dairy”');
-    expect(names()).toEqual(['Oat Milk']);
+    await shows('All 11 products');
   });
 
   it('removing the named category searches the text instead', async () => {
@@ -418,6 +417,51 @@ describe('reset filters', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove filter: Cheese' }));
 
     await shows('1 product for “cheese”');
+  });
+});
+
+describe('the Filters button', () => {
+  it('opens the filters without a search, and filters the whole catalog', async () => {
+    const searchFn = renderShop();
+    await shows('All 11 products');
+    expect(screen.queryByRole('complementary', { name: 'Filters' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'Dairy' }));
+
+    await shows('4 products');
+    expect(names()).toEqual(['Fresh Mozzarella', 'Oat Milk', 'Sharp Cheddar Cheese', 'Whole Milk']);
+    expect(lastSearch(searchFn)?.query).toBeUndefined();
+  });
+
+  it('counts the filters that are on, and hides the panel again', async () => {
+    renderShop();
+    await shows('All 11 products');
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Under $2' }));
+    await shows('3 products');
+
+    const button = screen.getByRole('button', { name: /Hide filters/ });
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    expect(button.textContent).toContain('1');
+    fireEvent.click(button);
+
+    expect(screen.queryByRole('complementary', { name: 'Filters' })).toBeNull();
+    // The filter still applies, and its chip shows with the panel closed.
+    expect(screen.getByText('3 products')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Remove filter: Under $2' })).toBeTruthy();
+  });
+
+  it('shows the panel after a search, and a new search reopens it if it was hidden', async () => {
+    renderShop();
+    await searchEverything();
+    fireEvent.click(screen.getByRole('button', { name: /Hide filters/ }));
+    expect(screen.queryByRole('complementary', { name: 'Filters' })).toBeNull();
+
+    searchFor('bread');
+
+    await shows('1 product for “bread”');
+    expect(screen.getByRole('complementary', { name: 'Filters' })).toBeTruthy();
   });
 });
 
@@ -459,7 +503,7 @@ describe('searching for a brand name', () => {
     expect(names()).toEqual(['Organic Bananas']);
 
     fireEvent.click(screen.getByRole('button', { name: 'Reset filters' }));
-    await shows('No products match “freshfarms”.');
+    await shows('All 11 products');
   });
 
   it('choosing "All brands" searches the words as text instead', async () => {

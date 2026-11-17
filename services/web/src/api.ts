@@ -112,6 +112,39 @@ export async function searchProducts(
   return (await res.json()) as PaginatedProducts;
 }
 
+/** One product in full (OpenAPI ProductDetail, ICD PCAT-EXT-02). */
+export interface ProductDetail {
+  id: string;
+  sku: string;
+  name: string;
+  description: string;
+  /** Decimal string with two places, e.g. "4.99". */
+  price: string;
+  brand: string;
+  category: { id: string; name: string };
+  /** Zero or more, in display order. */
+  images: { id: string; url: string; sortOrder: number }[];
+  inventoryCount: number;
+  availability: 'IN_STOCK' | 'OUT_OF_STOCK';
+}
+
+/** Fetches one product's details. */
+export type GetProduct = (productId: string) => Promise<ProductDetail>;
+
+/** GET /api/products/{productId} (ICD PCAT-EXT-02, FR-2.5). */
+export async function getProduct(productId: string, fetchFn: typeof fetch = fetch): Promise<ProductDetail> {
+  const res = await fetchFn(`/api/products/${encodeURIComponent(productId)}`);
+  if (!res.ok) {
+    const body = (await res.json().catch(() => undefined)) as { error?: { code?: string; message?: string } } | undefined;
+    throw new ApiRequestError(
+      res.status,
+      body?.error?.code,
+      res.status === 404 ? 'This product is no longer available.' : (body?.error?.message ?? `Couldn't load the product (HTTP ${res.status})`),
+    );
+  }
+  return (await res.json()) as ProductDetail;
+}
+
 /** GET /api/categories (ICD PCAT-EXT-03): one level of the category tree. */
 export async function listCategories(parentId?: string, fetchFn: typeof fetch = fetch): Promise<Category[]> {
   const res = await fetchFn(parentId ? `/api/categories?parentId=${encodeURIComponent(parentId)}` : '/api/categories');
@@ -163,8 +196,8 @@ export async function stubListCategories(parentId?: string): Promise<Category[]>
   );
 }
 
-/** A stub product: the summary plus what only the stub's filtering needs. */
-export type StubProduct = ProductSummary & { description: string; categoryId: string };
+/** A stub product: the summary plus what only the stub's filtering and details need. */
+export type StubProduct = ProductSummary & { description: string; categoryId: string; inventoryCount: number };
 
 /**
  * The sample catalog from Product Search's 002_sample_catalog migration, so
@@ -231,7 +264,9 @@ export async function stubSearchProducts({
   const start = (page - 1) * pageSize;
 
   return {
-    items: matches.slice(start, start + pageSize).map(({ description: _d, categoryId: _c, ...summary }) => summary),
+    items: matches
+      .slice(start, start + pageSize)
+      .map(({ description: _d, categoryId: _c, inventoryCount: _i, ...summary }) => summary),
     page,
     pageSize,
     totalItems: matches.length,
@@ -259,7 +294,27 @@ function stub(
     price,
     brand,
     categoryId,
+    inventoryCount: inventory,
     primaryImageUrl: photo ? `/images/products/${photo}` : null,
     availability: inventory > 0 ? 'IN_STOCK' : 'OUT_OF_STOCK',
+  };
+}
+
+/** Stands in for `getProduct`: the sample catalog's product in full. */
+export async function stubGetProduct(productId: string): Promise<ProductDetail> {
+  const p = STUB_PRODUCTS.find((x) => x.id === productId);
+  if (!p) throw new ApiRequestError(404, 'PRODUCT_NOT_FOUND', 'This product is no longer available.');
+  const category = STUB_CATEGORIES.find((c) => c.id === p.categoryId)!;
+  return {
+    id: p.id,
+    sku: p.sku,
+    name: p.name,
+    description: p.description,
+    price: p.price,
+    brand: p.brand,
+    category: { id: category.id, name: category.name },
+    images: p.primaryImageUrl ? [{ id: `${p.id}-image`, url: p.primaryImageUrl, sortOrder: 0 }] : [],
+    inventoryCount: p.inventoryCount,
+    availability: p.availability,
   };
 }

@@ -2,11 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   ApiRequestError,
+  getProduct,
   listCategories,
   loadCategoryTree,
   STUB_CATEGORIES,
   STUB_PRODUCTS,
   searchProducts,
+  stubGetProduct,
   stubListCategories,
   stubSearchProducts,
 } from '../src/api.ts';
@@ -156,5 +158,33 @@ describe('categories', () => {
       ['Dairy', ['Cheese', 'Milk']],
       ['Produce', ['Fruits', 'Vegetables']],
     ]);
+  });
+});
+
+describe('product details', () => {
+  it('fetches one product by id', async () => {
+    const fetchFn = vi.fn(async (_url: Parameters<typeof fetch>[0]) => Response.json({ id: 'x' }));
+    await getProduct('a b', fetchFn);
+    expect(String(fetchFn.mock.calls[0]![0])).toBe('/api/products/a%20b');
+  });
+
+  it('says a missing product is no longer available', async () => {
+    const fetchFn = vi.fn(async () =>
+      Response.json({ error: { code: 'PRODUCT_NOT_FOUND', message: 'x', details: {} } }, { status: 404 }),
+    );
+    await expect(getProduct('x', fetchFn)).rejects.toThrow('This product is no longer available.');
+  });
+
+  it('the stub returns the sample product in full', async () => {
+    const cheddar = await stubGetProduct('00000000-0000-4000-b000-000000000008');
+    expect(cheddar).toMatchObject({
+      name: 'Sharp Cheddar Cheese',
+      description: 'Aged sharp cheddar, 8 oz block.',
+      category: { name: 'Cheese' },
+      images: [],
+      inventoryCount: 40,
+      availability: 'IN_STOCK',
+    });
+    expect((await stubGetProduct('00000000-0000-4000-b000-000000000001')).images).toHaveLength(1);
   });
 });

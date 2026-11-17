@@ -1,7 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 
-import { listCategories, searchProducts } from './api.ts';
+import { getProduct, listCategories, searchProducts } from './api.ts';
 import { httpAuthApi } from './auth-api.ts';
 import { Storefront } from './Storefront.tsx';
 import './styles.css';
@@ -11,9 +11,10 @@ import './styles.css';
 // Bound once here, so the page doesn't reload them on every render.
 const search = (params: Parameters<typeof searchProducts>[0]) => searchProducts(params);
 const categories = (parentId?: string) => listCategories(parentId);
+const product = (productId: string) => getProduct(productId);
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <Storefront search={search} categories={categories} auth={httpAuthApi()} />
+    <Storefront search={search} categories={categories} product={product} auth={httpAuthApi()} />
   </StrictMode>,
 );

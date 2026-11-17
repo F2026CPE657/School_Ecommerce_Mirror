@@ -57,9 +57,9 @@ export function FilterPanel({
 }: {
   filters: FilterState;
   onChange: (next: FilterState) => void;
-  /** Clears every filter and the sort order (the search words stay). */
+  /** Back to every product: clears every filter, the sort order, and the search. */
   onReset: () => void;
-  /** Whether a filter or sort order is on. */
+  /** Whether a filter, sort order, or search is on. */
   canReset: boolean;
   /** The category tree; undefined while loading or when there is none. */
   categories: CategoryNode[] | undefined;
@@ -282,7 +282,7 @@ export function ActiveFilters({
   categoryName: (id: string) => string | undefined;
   onChange: (next: FilterState) => void;
   onReset: () => void;
-  /** Whether a filter or sort order is on. */
+  /** Whether a filter, sort order, or search is on. */
   canReset: boolean;
 }) {
   const chips: { label: string; clear: Partial<FilterState> }[] = [];

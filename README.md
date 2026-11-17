@@ -188,14 +188,6 @@ Run `k8s/up-ghcr.sh` from root of repo. Have your GitHub username and (classic) 
 - You can refresh to immediately sync, there's button on the settings page
 
 # Running the application
-<<<<<<< HEAD
 npm run integrate:keep                             # backend in Docker, keeping your data; wait for "Dev deployment is up"
                                                    # (npm run integrate instead for a fresh database: deletes accounts, carts and orders)
 GATEWAY_URL=http://gateway:3000 npm run dev:web    # the page; leave this terminal open
-=======
-npm run integrate                                  # everything in Docker; wait for "Dev deployment is up"
-                                                   # then open http://localhost:8080
-
-To work on the pages with live reload instead, keep the deployment up and also run:
-GATEWAY_URL=http://gateway:3000 npm run dev:web    # http://localhost:3005; leave this terminal open
->>>>>>> origin/main
