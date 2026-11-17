@@ -8,6 +8,8 @@
   --accent-text: #ffffff;
   --placeholder: #e7efe9;
   --danger: #b3261e;
+  --warning-bg: #fff4d6;
+  --warning-border: #c98a00;
 
   color-scheme: light dark;
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
@@ -26,6 +28,8 @@
     --accent-text: #0d1a12;
     --placeholder: #26302b;
     --danger: #f2b8b5;
+    --warning-bg: #3a2f12;
+    --warning-border: #e0a82e;
   }
 }
 
@@ -287,6 +291,17 @@ button.secondary {
   padding: 10px 12px;
   color: var(--text);
   background: var(--placeholder);
+  border-radius: 8px;
+}
+
+/* The checkout's "school project, don't enter real details" notice. */
+.demo-warning {
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  color: var(--text);
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+  border-left-width: 4px;
   border-radius: 8px;
 }
 

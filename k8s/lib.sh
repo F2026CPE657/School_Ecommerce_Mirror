@@ -187,6 +187,43 @@ use_eks_context() {
   KUBE_CONTEXT="$EKS_CONTEXT"
 }
 
+# --- Who can reach the EKS load balancer (allow-ips-eks.sh, up-eks.sh) ---------
+
+# The public IPv4 address this computer's traffic to AWS comes from (AWS's own
+# lookup service, so it's what the load balancer will see).
+my_ip() {
+  local ip
+  ip="$(curl -4 -s -m 10 https://checkip.amazonaws.com | tr -d '[:space:]')"
+  if ! valid_cidr "$ip/32"; then
+    echo "error: couldn't look up this computer's public IP (got '${ip}'). Pass it to k8s/allow-ips-eks.sh explicitly." >&2
+    exit 1
+  fi
+  printf '%s' "$ip"
+}
+
+# Succeeds for an IPv4 CIDR like 203.0.113.7/32. (The classic load balancer
+# up-eks.sh gets is IPv4-only.)
+valid_cidr() {
+  local addr="${1%/*}" bits="${1#*/}" octet octets
+  [[ "$1" == */* ]] || return 1
+  [[ "$bits" =~ ^[0-9]{1,2}$ ]] && [ "$bits" -le 32 ] || return 1
+  # No leading zeros: Kubernetes rejects them.
+  [[ "$addr" =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$ ]] || return 1
+  IFS=. read -r -a octets <<<"$addr"
+  for octet in "${octets[@]}"; do
+    [ "$((10#$octet))" -le 255 ] || return 1
+  done
+}
+
+# set_lb_source_ranges <cidr> [<cidr> ...] -- sets the gateway Service's
+# loadBalancerSourceRanges; Kubernetes' AWS cloud provider then limits the
+# load balancer's security group to those sources. See allow-ips-eks.sh.
+set_lb_source_ranges() {
+  local json
+  json="$(printf '"%s",' "$@")"
+  k patch service gateway --type merge -p "{\"spec\":{\"loadBalancerSourceRanges\":[${json%,}]}}" >/dev/null
+}
+
 # create_secret <name> <key> <value> [<key> <value> ...]
 # Sends the Secret to kubectl on stdin rather than as arguments or temp files,
 # so the values never show up in the process list or on disk. They're

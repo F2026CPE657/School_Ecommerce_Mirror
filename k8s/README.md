@@ -49,7 +49,7 @@ GATEWAY_URL=http://host.docker.internal:8081 npm run test:integration
 | `base/web.yaml` | The storefront's pages, the same pattern again, but with no database settings or secrets (it serves static files only). The browser reaches it through the gateway. |
 | `overlays/ghcr/kustomization.yaml` | A Kustomize **overlay**: the same manifests from `base/`, but with the images pulled from GHCR. See [Running the Published Images](#running-the-published-images). |
 | `up.sh`, `up-ghcr.sh`, `down.sh`, `status.sh`, `reset-db.sh`, `lib.sh` | The scripts above; `lib.sh` holds their shared settings. |
-| `eks-cluster.yaml`, `overlays/eks/`, `up-eks.sh`, `down-eks.sh` | The same deployment on AWS EKS. See [Deploying to AWS EKS](#deploying-to-aws-eks). |
+| `eks-cluster.yaml`, `overlays/eks/`, `up-eks.sh`, `down-eks.sh`, `allow-ips-eks.sh` | The same deployment on AWS EKS. See [Deploying to AWS EKS](#deploying-to-aws-eks). |
 
 How a request gets through:
 
@@ -115,8 +115,9 @@ The same GHCR images, hosted on AWS EKS with a public URL. **It costs about $0.2
 
 | Command | What it does |
 |---|---|
-| `bash k8s/up-eks.sh` | Creates the cluster from `eks-cluster.yaml` if needed (15-20 minutes the first time), makes sure it has a Ready node and the EBS storage add-on (creating the node group if an interrupted create skipped it), creates the secrets and the `ghcr-pull` secret on the first deploy, deploys `overlays/eks`, waits for the load balancer, and prints the public URL and status. Re-run it to pick up newly published images. Keeps the database's data. |
+| `bash k8s/up-eks.sh` | Creates the cluster from `eks-cluster.yaml` if needed (15-20 minutes the first time), makes sure it has a Ready node and the EBS storage add-on (creating the node group if an interrupted create skipped it), creates the secrets and the `ghcr-pull` secret on the first deploy, deploys `overlays/eks`, waits for the load balancer, and prints the public URL and status. Re-run it to pick up newly published images. Keeps the database's data. Only this computer's public IP can reach the load balancer, unless you've set another list with `allow-ips-eks.sh` (kept) or pass `--open`. |
 | `bash k8s/up-eks.sh --reset-db` | The same, but empties the database first. |
+| `bash k8s/allow-ips-eks.sh [IP\|CIDR ...]` | Limits the load balancer to this computer's public IP, or to the given IPv4 addresses/CIDRs (a bare address means `/32`; `--me` adds this computer to the list). Each run replaces the list. `--open` allows everyone again, `--show` prints the current rules. See [Restricting who can reach it](#restricting-who-can-reach-it). |
 | `bash k8s/down-eks.sh` | Asks first, then deletes the namespace (so the load balancer and EBS volume are deleted too) and then the cluster. Also cleans up a create that failed or was interrupted (a cluster without nodes, or CloudFormation stacks without a cluster). |
 
 **Prerequisites:** `aws` (AWS CLI v2) with working credentials (`aws configure`; check with `aws sts get-caller-identity`), `eksctl`, `kubectl`, `openssl`, and `curl`, run from Git Bash. The IAM user needs permission to create EKS clusters (the simplest is `AdministratorAccess` on a class account; eksctl's docs list a minimum set). You also need a GHCR token, as in [The pull secret](#the-pull-secret-one-time-per-cluster).
@@ -126,6 +127,8 @@ The same GHCR images, hosted on AWS EKS with a public URL. **It costs about $0.2
 - **`eks-cluster.yaml`** (read by eksctl, like `kind-config.yaml` is by kind): the cluster's name, region, and node group name (`up-eks.sh` and `down-eks.sh` read them from here), one x86 `c7i-flex.large` node, and the EBS CSI driver add-on, which provides storage for Postgres's volume. The node type has to be free-tier eligible on a Free plan account, x86 (the published images are amd64), and at least `.large` (EKS fits only 4 pods on a `.micro` and 11 on a `.small`). Its comments list the alternatives and the command that shows which types the account can launch. Changing it only affects a new node group, so recreate the cluster afterwards.
 - **`overlays/eks/`**: `overlays/ghcr` plus a default `gp3` **StorageClass** (new EKS clusters have none, so the database's claim would stay `Pending`), and the gateway's Service changed to **`LoadBalancer`** on port 80, which makes AWS create a public load balancer for it.
 - **The kubectl context** is `eks-ecommerce` (`aws eks update-kubeconfig --alias`), not `kind-ecommerce`. `status.sh` and `reset-db.sh` only work on kind; on EKS add `--context eks-ecommerce` to the commands in [Poking Around](#poking-around).
+
+**Restricting who can reach it:** `up-eks.sh` limits the load balancer to the public IP of the computer running it, unless it already has a list of allowed addresses (the list survives re-runs) or you pass `--open`. To change the list, use `allow-ips-eks.sh`, which sets the gateway Service's `spec.loadBalancerSourceRanges`, and Kubernetes' AWS cloud provider rewrites the inbound rules of the load balancer's security group to match (on every listener port). That group belongs to the cloud provider, so edits made in the AWS console or with `aws ec2` are undone the next time it syncs the Service; use the script instead. The setting survives re-running `up-eks.sh`, but `down-eks.sh` deletes it along with the Service, so run the script again after recreating the cluster. Home IP addresses change now and then: if the site stops answering, re-run it.
 
 **Troubleshooting:**
 
