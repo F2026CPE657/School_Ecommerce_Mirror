@@ -24,6 +24,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:integration": "vitest run --root integration",
+    "test:e2e": "npm run test:e2e -w @ecommerce/web",
     "keys:generate": "node .devcontainer/scripts/generate-jwt-keys.mjs",
     "certs:generate": "node .devcontainer/scripts/generate-tls-cert.mjs",
     "db:up": "bash .devcontainer/scripts/db-up.sh",
