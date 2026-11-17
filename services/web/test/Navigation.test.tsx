@@ -139,3 +139,94 @@ describe('the Shop button', () => {
     expect(screen.queryByRole('complementary', { name: 'Filters' })).toBeNull();
   });
 });
+
+describe('the search box in the navigation bar', () => {
+  function search(text: string) {
+    const nav = within(screen.getByRole('navigation', { name: 'Main' }));
+    fireEvent.change(nav.getByRole('searchbox', { name: 'Search products' }), { target: { value: text } });
+    fireEvent.click(nav.getByRole('button', { name: 'Search' }));
+  }
+
+  it('is in the navigation bar, and the only search box on the page', async () => {
+    renderSite();
+    await screen.findByText('All 11 products');
+
+    expect(screen.getAllByRole('searchbox')).toHaveLength(1);
+    expect(
+      within(screen.getByRole('navigation', { name: 'Main' })).getByRole('searchbox', { name: 'Search products' }),
+    ).toBeTruthy();
+  });
+
+  it('searches the shop, category names included', async () => {
+    renderSite();
+    await screen.findByText('All 11 products');
+    // Wait for the category list, so "cheese" is recognised.
+    search('o');
+    await screen.findByRole('radio', { name: 'Cheese' });
+
+    search('cheese');
+
+    expect(await screen.findByText('2 products in Cheese')).toBeTruthy();
+  });
+
+  it('searches the same words again after they were changed elsewhere', async () => {
+    renderSite();
+    await screen.findByText('All 11 products');
+    search('bread');
+    await screen.findByText('1 product for “bread”');
+    fireEvent.click(screen.getByRole('button', { name: 'Reset filters' }));
+    await screen.findByText('All 11 products');
+
+    search('bread');
+
+    expect(await screen.findByText('1 product for “bread”')).toBeTruthy();
+  });
+
+  it('clears the search when the box is emptied', async () => {
+    renderSite();
+    await screen.findByText('All 11 products');
+    search('bread');
+    await screen.findByText('1 product for “bread”');
+
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
+
+    expect(await screen.findByText('All 11 products')).toBeTruthy();
+  });
+
+  it('from another page, recognises a category name as the shop opens', async () => {
+    const nav = renderSite();
+    fireEvent.click(nav.getByRole('button', { name: 'Cart, 0 items' }));
+    await screen.findByRole('heading', { name: 'Your cart' });
+
+    search('cheese');
+
+    expect(await screen.findByText('2 products in Cheese')).toBeTruthy();
+  });
+
+  it('from another page, goes to the shop with the results', async () => {
+    const nav = renderSite();
+    fireEvent.click(nav.getByRole('button', { name: 'Cart, 0 items' }));
+    await screen.findByRole('heading', { name: 'Your cart' });
+
+    search('bread');
+
+    expect(await screen.findByText('1 product for “bread”')).toBeTruthy();
+    expect(nav.getByRole('button', { name: 'Shop' }).getAttribute('aria-current')).toBe('page');
+  });
+
+  it('Reset filters and Shop empty it', async () => {
+    const nav = renderSite();
+    await screen.findByText('All 11 products');
+    search('bread');
+    await screen.findByText('1 product for “bread”');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset filters' }));
+    expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('');
+
+    search('o');
+    await screen.findByText('11 products for “o”');
+    fireEvent.click(nav.getByRole('button', { name: 'Shop' }));
+    expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('');
+    expect(await screen.findByText('All 11 products')).toBeTruthy();
+  });
+});

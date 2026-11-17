@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { FormEvent } from 'react';
 
 import { loadCategoryTree } from './api.ts';
 import { ProductDialog } from './ProductDialog.tsx';
 import { ProductImage } from './ProductImage.tsx';
+import { SearchBox } from './SearchBox.tsx';
+import type { SearchBoxControl } from './SearchBox.tsx';
 
 export { PLACEHOLDER_IMAGE } from './ProductImage.tsx';
 import type {
@@ -56,6 +57,7 @@ export function App({
   categories: listCategories,
   details,
   cart,
+  searchBox,
 }: {
   search: SearchProducts;
   /** The category list (PCAT-EXT-03). Without it, there's no category filter. */
@@ -64,8 +66,15 @@ export function App({
   details?: GetProduct;
   /** The cart. Without it, the cards have no cart buttons. */
   cart?: ShopCart;
+  /**
+   * A search box elsewhere (the navigation bar). Without it, the page shows
+   * its own at the top.
+   */
+  searchBox?: SearchBoxControl;
 }) {
-  const [input, setInput] = useState('');
+  const [ownInput, setOwnInput] = useState('');
+  const input = searchBox ? searchBox.value : ownInput;
+  const setInput = searchBox ? searchBox.onChange : setOwnInput;
   /** What the customer last searched for, as typed (trimmed). */
   const [term, setTerm] = useState('');
   /** The text sent to the service: the term, or empty when it named a category or brand. */
@@ -77,6 +86,10 @@ export function App({
   const [results, setResults] = useState<Results>({ status: 'loading' });
   const [tree, setTree] = useState<CategoryNode[]>();
   const [brands, setBrands] = useState<string[]>([]);
+  // Whether the category and brand lists have loaded (or failed to), so a
+  // search can tell category and brand names apart from other words.
+  const [categoriesSettled, setCategoriesSettled] = useState(!listCategories);
+  const [brandsSettled, setBrandsSettled] = useState(false);
   /** The product whose details are open, if any. */
   const [opened, setOpened] = useState<ProductSummary>();
   /**
@@ -103,10 +116,12 @@ export function App({
   useEffect(() => {
     if (!listCategories) return;
     let current = true;
-    loadCategoryTree(listCategories).then(
-      (t) => current && setTree(t),
-      () => undefined,
-    );
+    loadCategoryTree(listCategories)
+      .then(
+        (t) => current && setTree(t),
+        () => undefined,
+      )
+      .finally(() => current && setCategoriesSettled(true));
     return () => {
       current = false;
     };
@@ -117,11 +132,13 @@ export function App({
   // catalog). A larger catalog would need a brands endpoint.
   useEffect(() => {
     let current = true;
-    search({ page: 1, pageSize: BRAND_SCAN_SIZE }).then(
-      (data) =>
-        current && setBrands([...new Set(data.items.map((p) => p.brand))].sort((a, b) => a.localeCompare(b))),
-      () => undefined,
-    );
+    search({ page: 1, pageSize: BRAND_SCAN_SIZE })
+      .then(
+        (data) =>
+          current && setBrands([...new Set(data.items.map((p) => p.brand))].sort((a, b) => a.localeCompare(b))),
+        () => undefined,
+      )
+      .finally(() => current && setBrandsSettled(true));
     return () => {
       current = false;
     };
@@ -170,9 +187,26 @@ export function App({
     if (!value.trim() && term) clearSearch();
   }
 
-  function onSubmit(event: FormEvent) {
-    event.preventDefault();
-    const next = input.trim();
+  // The same for a search box elsewhere, which reports only its text.
+  useEffect(() => {
+    if (searchBox && !searchBox.value.trim() && term) clearSearch();
+    // Only a change of the box's text matters here.
+  }, [searchBox?.value]);
+
+  // A search submitted from a search box elsewhere (seq 0: none yet). Each
+  // submit is applied once, after the category and brand lists have loaded:
+  // a search from another page arrives as this page opens, before they have.
+  const submittedSeq = searchBox?.submitted.seq ?? 0;
+  const [appliedSeq, setAppliedSeq] = useState(0);
+  const listsReady = categoriesSettled && brandsSettled;
+  useEffect(() => {
+    if (!searchBox || submittedSeq <= appliedSeq || !listsReady) return;
+    setAppliedSeq(submittedSeq);
+    applySearch(searchBox.submitted.text);
+  }, [submittedSeq, appliedSeq, listsReady]);
+
+  function applySearch(text: string) {
+    const next = text.trim();
     if (!next) {
       clearSearch();
       return;
@@ -257,26 +291,28 @@ export function App({
           onClose={() => setOpened(undefined)}
         />
       )}
-      <header className={term ? 'hero compact' : 'hero'}>
-        <div className="hero-text">
-          <h1>{term ? 'Find your groceries' : 'Fresh groceries, delivered to your door'}</h1>
-          {!term && <p>Fruit, vegetables, dairy and bakery favourites, picked fresh every day.</p>}
-        </div>
-        <form className="search" role="search" onSubmit={onSubmit}>
-          <svg className="search-icon" viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="11" cy="11" r="7" />
-            <path d="m20 20-3.5-3.5" />
-          </svg>
-          <input
-            type="search"
-            aria-label="Search products"
-            placeholder="Search for cheese, fruit, bread…"
-            value={input}
-            onChange={(e) => onInput(e.target.value)}
-          />
-          <button type="submit">Search</button>
-        </form>
-      </header>
+      {searchBox ? (
+        // The search box is in the navigation bar: a slim welcome on the
+        // opening page, and just the (hidden) page heading after a search.
+        term ? (
+          <h1 className="visually-hidden">Search results</h1>
+        ) : (
+          <header className="hero">
+            <div className="hero-text">
+              <h1>Fresh groceries, delivered to your door</h1>
+              <p>Fruit, vegetables, dairy and bakery favourites, picked fresh every day.</p>
+            </div>
+          </header>
+        )
+      ) : (
+        <header className={term ? 'hero compact' : 'hero'}>
+          <div className="hero-text">
+            <h1>{term ? 'Find your groceries' : 'Fresh groceries, delivered to your door'}</h1>
+            {!term && <p>Fruit, vegetables, dairy and bakery favourites, picked fresh every day.</p>}
+          </div>
+          <SearchBox value={input} onChange={onInput} onSubmit={() => applySearch(input)} />
+        </header>
+      )}
 
       <div className={showFilters ? 'shop-layout' : 'shop-layout no-filters'}>
         {showFilters && (

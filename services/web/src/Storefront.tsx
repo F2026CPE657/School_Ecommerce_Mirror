@@ -17,6 +17,8 @@ import type { ShopperCredentials } from './client.ts';
 import { OrdersPage } from './OrdersPage.tsx';
 import { stubPaymentSdk } from './payment-sdk.ts';
 import type { PaymentSdk } from './payment-sdk.ts';
+import { SearchBox } from './SearchBox.tsx';
+import type { SearchBoxControl } from './SearchBox.tsx';
 import { useCart } from './useCart.ts';
 
 // The whole site: an account bar above the current page. No router yet; the
@@ -118,8 +120,20 @@ export function Storefront({
   const [shopVisit, setShopVisit] = useState(0);
   const shop = () => {
     setShopVisit((n) => n + 1);
+    setSearchText('');
+    setSubmitted({ text: '', seq: 0 });
     setView({ name: 'shop' });
   };
+
+  // The navigation bar's search box. The shop page does the searching; a
+  // search from another page goes to the shop with it.
+  const [searchText, setSearchText] = useState('');
+  const [submitted, setSubmitted] = useState({ text: '', seq: 0 });
+  function submitSearch() {
+    setSubmitted((s) => ({ text: searchText, seq: s.seq + 1 }));
+    if (view.name !== 'shop') setView({ name: 'shop' });
+  }
+  const searchBox: SearchBoxControl = { value: searchText, onChange: setSearchText, submitted };
 
   return (
     <>
@@ -157,6 +171,13 @@ export function Storefront({
               </li>
             )}
           </ul>
+
+          <SearchBox
+            className="search nav-search"
+            value={searchText}
+            onChange={setSearchText}
+            onSubmit={submitSearch}
+          />
 
           <div className="nav-actions">
             {session ? (
@@ -202,7 +223,14 @@ export function Storefront({
         </nav>
       </header>
 
-      {view.name === 'shop' && <App key={shopVisit} search={search} categories={categories} details={product} cart={shopCart} />}
+      {view.name === 'shop' && <App
+          key={shopVisit}
+          search={search}
+          categories={categories}
+          details={product}
+          cart={shopCart}
+          searchBox={searchBox}
+        />}
 
       {view.name === 'cart' && (
         <div className="page">
