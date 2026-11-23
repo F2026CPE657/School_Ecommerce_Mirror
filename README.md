@@ -116,7 +116,12 @@ The `web` image is the exception: a build stage runs `vite build` to bundle the 
 # Integration: the Local Dev Deployment
 Unit tests and single-service work happen in the dev container (`npm test`, `npm run dev -w @ecommerce/<name>`). To test services together, run every service in its own container, built from the same `Dockerfile` that CI and Kubernetes use:
 
+<<<<<<< HEAD
+- `npm run integrate` -- starts the dev deployment: checks `.devcontainer/.env` has the database credentials and keys (run `npm run keys:generate` first), makes sure postgres is up, recreates the `integrationdb` database from `initdb.sql` and the services' migrations, builds and starts all five service containers, waits until they're healthy, and prints each one's `/health` and `/ready`. Safe to re-run after code changes: it rebuilds what changed and resets `integrationdb`.
+- `npm run integrate:keep` -- the same, but **keeps** `integrationdb` and its data (accounts, carts, orders): it's created only if missing, and only new migrations are applied. Use it for everyday work; use `npm run integrate` for a clean start (e.g. before `npm run test:integration`, or after editing a migration that already ran).
+=======
 - `npm run integrate` -- starts the dev deployment: checks `.devcontainer/.env` has the database credentials and keys (run `npm run keys:generate` first), makes sure postgres is up, recreates the `integrationdb` database from `initdb.sql` and the services' migrations, builds and starts all six service containers (the five backend services and the web storefront), waits until they're healthy, and prints each one's `/health` and `/ready`. Safe to re-run after code changes: it rebuilds what changed and resets `integrationdb`.
+>>>>>>> origin/main
 - `npm run integrate:status` -- shows the containers and each service's `/health` and `/ready`.
 - `npm run integrate:logs` -- follows all services' logs; `npm run integrate:logs -- auth cart` for specific ones.
 - `npm run integrate:down` -- stops and removes the six containers. Postgres, the dev container, and `integrationdb` (for inspecting after a run) are left alone.
@@ -183,8 +188,6 @@ Run `k8s/up-ghcr.sh` from root of repo. Have your GitHub username and (classic) 
 - You can refresh to immediately sync, there's button on the settings page
 
 # Running the application
-npm run integrate                                  # everything in Docker; wait for "Dev deployment is up"
-                                                   # then open http://localhost:8080
-
-To work on the pages with live reload instead, keep the deployment up and also run:
-GATEWAY_URL=http://gateway:3000 npm run dev:web    # http://localhost:3005; leave this terminal open
+npm run integrate:keep                             # backend in Docker, keeping your data; wait for "Dev deployment is up"
+                                                   # (npm run integrate instead for a fresh database: deletes accounts, carts and orders)
+GATEWAY_URL=http://gateway:3000 npm run dev:web    # the page; leave this terminal open

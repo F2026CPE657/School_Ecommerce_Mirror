@@ -1,7 +1,8 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 
-import type { ProductSummary, SearchProducts } from './api.ts';
+import type { GetProduct, ListCategories, ProductSummary, SearchProducts } from './api.ts';
 import { App } from './App.tsx';
+import type { ShopCart } from './App.tsx';
 import { loadSession, saveSession } from './auth-api.ts';
 import type { AuthApi, Session } from './auth-api.ts';
 import { LoginPage, RegisterPage } from './AuthPages.tsx';
@@ -16,6 +17,8 @@ import type { ShopperCredentials } from './client.ts';
 import { OrdersPage } from './OrdersPage.tsx';
 import { stubPaymentSdk } from './payment-sdk.ts';
 import type { PaymentSdk } from './payment-sdk.ts';
+import { SearchBox } from './SearchBox.tsx';
+import type { SearchBoxControl } from './SearchBox.tsx';
 import { useCart } from './useCart.ts';
 
 // The whole site: an account bar above the current page. No router yet; the
@@ -34,6 +37,8 @@ export type MakeApi<T> = (creds: ShopperCredentials) => T;
 
 export function Storefront({
   search,
+  categories,
+  product,
   auth,
   cart: makeCartApi = httpCartApi,
   checkout: makeCheckoutApi = httpCheckoutApi,
@@ -41,6 +46,10 @@ export function Storefront({
   initialSession = loadSession(),
 }: {
   search: SearchProducts;
+  /** The category list for the search filters (optional). */
+  categories?: ListCategories;
+  /** One product's details, shown when its card is clicked (optional). */
+  product?: GetProduct;
   auth: AuthApi;
   /** Pass stable functions: a new one rebuilds the client (and reloads the cart). */
   cart?: MakeApi<CartApi>;
@@ -93,59 +102,135 @@ export function Storefront({
     if (current) await auth.logout(current).catch(() => undefined);
   }
 
-  const addToCart = useCallback((product: ProductSummary) => cart.add(product.id, 1), [cart.add]);
+  // The cart as the product cards see it: how many of each product, and the
+  // changes they can make.
+  const shopCart = useMemo<ShopCart>(
+    () => ({
+      lines: new Map((cart.cart?.items ?? []).map((i) => [i.productId, { itemId: i.id, quantity: i.quantity }])),
+      add: (product: ProductSummary) => cart.add(product.id, 1),
+      setQuantity: cart.setQuantity,
+      remove: cart.remove,
+    }),
+    [cart.cart, cart.add, cart.setQuantity, cart.remove],
+  );
   const count = cart.cart?.itemCount ?? 0;
   const onAuthPage = view.name === 'login' || view.name === 'register';
-  const shop = () => setView({ name: 'shop' });
+  // "Shop" and the logo always open a fresh shop page: every product, no
+  // search or filters. A new key remounts it, also when it's already showing.
+  const [shopVisit, setShopVisit] = useState(0);
+  const shop = () => {
+    setShopVisit((n) => n + 1);
+    setSearchText('');
+    setSubmitted({ text: '', seq: 0 });
+    setView({ name: 'shop' });
+  };
+
+  // The navigation bar's search box. The shop page does the searching; a
+  // search from another page goes to the shop with it.
+  const [searchText, setSearchText] = useState('');
+  const [submitted, setSubmitted] = useState({ text: '', seq: 0 });
+  function submitSearch() {
+    setSubmitted((s) => ({ text: searchText, seq: s.seq + 1 }));
+    if (view.name !== 'shop') setView({ name: 'shop' });
+  }
+  const searchBox: SearchBoxControl = { value: searchText, onChange: setSearchText, submitted };
 
   return (
     <>
-      <nav className="account-bar" aria-label="Account">
-        <div className="account-bar-inner">
-          {view.name !== 'shop' && (
-            <button type="button" className="link back" onClick={shop}>
-              ← Back to shopping
-            </button>
-          )}
-          <span className="spacer" />
-          {session ? (
-            <>
-              <span className="greeting">Hi, {session.user.displayName}</span>
-              {view.name !== 'orders' && (
-                <button type="button" className="link" onClick={() => setView({ name: 'orders' })}>
+      <header className="site-header">
+        <nav className="navbar" aria-label="Main">
+          <button type="button" className="logo" aria-label="FreshCart home" onClick={shop}>
+            <svg viewBox="0 0 32 32" aria-hidden="true">
+              <path className="logo-leaf" d="M16 3c7 4 10 10 7 17-2 5-7 8-12 7 0-9 2-17 5-24Z" />
+              <path className="logo-vein" d="M11 27c1-7 3-13 6-19" />
+            </svg>
+            <span>FreshCart</span>
+          </button>
+
+          <ul className="nav-links">
+            <li>
+              <button
+                type="button"
+                className="nav-link"
+                aria-current={view.name === 'shop' ? 'page' : undefined}
+                onClick={shop}
+              >
+                Shop
+              </button>
+            </li>
+            {session && (
+              <li>
+                <button
+                  type="button"
+                  className="nav-link"
+                  aria-current={view.name === 'orders' ? 'page' : undefined}
+                  onClick={() => setView({ name: 'orders' })}
+                >
                   My orders
                 </button>
-              )}
-              <button type="button" className="link" onClick={signOut}>
-                Sign out
-              </button>
-            </>
-          ) : (
-            !onAuthPage && (
+              </li>
+            )}
+          </ul>
+
+          <SearchBox
+            className="search nav-search"
+            value={searchText}
+            onChange={setSearchText}
+            onSubmit={submitSearch}
+          />
+
+          <div className="nav-actions">
+            {session ? (
               <>
-                <button type="button" className="link" onClick={() => setView({ name: 'login', then: view })}>
-                  Sign in
-                </button>
-                <button type="button" className="secondary" onClick={() => setView({ name: 'register' })}>
-                  Create account
+                <span className="user">
+                  <span className="avatar" aria-hidden="true">
+                    {session.user.displayName.charAt(0).toUpperCase()}
+                  </span>
+                  <span className="greeting">Hi, {session.user.displayName}</span>
+                </span>
+                <button type="button" className="link" onClick={signOut}>
+                  Sign out
                 </button>
               </>
-            )
-          )}
-          {view.name !== 'cart' && view.name !== 'checkout' && (
+            ) : (
+              !onAuthPage && (
+                <>
+                  <button type="button" className="link" onClick={() => setView({ name: 'login', then: view })}>
+                    Sign in
+                  </button>
+                  <button type="button" className="secondary" onClick={() => setView({ name: 'register' })}>
+                    Create account
+                  </button>
+                </>
+              )
+            )}
             <button
               type="button"
               className="cart-button"
               aria-label={`Cart, ${count} ${count === 1 ? 'item' : 'items'}`}
+              aria-current={view.name === 'cart' ? 'page' : undefined}
               onClick={() => setView({ name: 'cart' })}
             >
-              Cart <span className="badge">{count}</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3 4h2l2.4 10.2a1 1 0 0 0 1 .8h8.9a1 1 0 0 0 1-.7L21 8H6.2" />
+                <circle cx="9.5" cy="19.5" r="1.5" />
+                <circle cx="17.5" cy="19.5" r="1.5" />
+              </svg>
+              <span className="cart-label">Cart</span>
+              <span className="badge">{count}</span>
             </button>
-          )}
-        </div>
-      </nav>
+          </div>
+        </nav>
+      </header>
 
-      {view.name === 'shop' && <App search={search} onAddToCart={addToCart} />}
+      {view.name === 'shop' && <App
+          key={shopVisit}
+          search={search}
+          categories={categories}
+          details={product}
+          cart={shopCart}
+          searchBox={searchBox}
+        />}
 
       {view.name === 'cart' && (
         <div className="page">
@@ -215,6 +300,12 @@ export function Storefront({
           />
         </div>
       )}
+      <footer className="site-footer">
+        <p>
+          <strong>FreshCart</strong> · Fresh groceries, delivered.
+        </p>
+        <p className="footer-note">Demo store: no real payments are taken and no emails are sent.</p>
+      </footer>
     </>
   );
 }

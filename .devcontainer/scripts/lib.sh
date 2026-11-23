@@ -166,6 +166,20 @@ recreate_database() {
   migrate_database "$db"
 }
 
+# Create a database only if it doesn't exist yet, run initdb.sql against it
+# (idempotent: CREATE EXTENSION IF NOT EXISTS, database settings), then apply
+# any pending migrations. Unlike recreate_database, existing data is kept.
+# Usage: ensure_database <name>
+ensure_database() {
+  local db="$1"
+  if [ "$(dev_psql -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$db'")" != "1" ]; then
+    dev_psql -d postgres -v ON_ERROR_STOP=1 -q -c "CREATE DATABASE \"$db\" OWNER \"$DB_USER\";"
+    echo "    (created $db)"
+  fi
+  dev_psql -d "$db" -v ON_ERROR_STOP=1 -q -f /workspace/.devcontainer/initdb.sql
+  migrate_database "$db"
+}
+
 # Apply every service's pending migrations to a database, each into its own
 # schema (auth, search, cart, checkout), as `npm run db:migrate` does.
 # Usage: migrate_database <name>

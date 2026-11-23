@@ -94,15 +94,77 @@ function cartButton() {
 }
 
 describe('adding from the product list', () => {
-  it('adds a product and updates the cart count', async () => {
+  /** The quantity a product's card shows, or undefined when it shows "Add to cart". */
+  function inCart(name: string) {
+    return screen.queryByRole('group', { name: `${name} in cart` })?.querySelector('strong')?.textContent;
+  }
+
+  it('adds a product, then shows how many are in the cart on its card', async () => {
     renderWith(memoryCart());
     await waitFor(() => expect(cartButton().getAttribute('aria-label')).toBe('Cart, 0 items'));
 
     fireEvent.click(await screen.findByRole('button', { name: 'Add Organic Bananas to cart' }));
 
+    await waitFor(() => expect(inCart('Organic Bananas')).toBe('1'));
+    expect(screen.getByRole('group', { name: 'Organic Bananas in cart' }).textContent).toContain('1');
+    expect(screen.queryByRole('button', { name: 'Add Organic Bananas to cart' })).toBeNull();
+    expect(cartButton().getAttribute('aria-label')).toBe('Cart, 1 item');
+  });
+
+  it('changes the quantity from the card with + and −', async () => {
+    renderWith(memoryCart());
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Organic Bananas to cart' }));
+    await waitFor(() => expect(inCart('Organic Bananas')).toBe('1'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add one more Organic Bananas' }));
+    await waitFor(() => expect(inCart('Organic Bananas')).toBe('2'));
+    fireEvent.click(screen.getByRole('button', { name: 'Add one more Organic Bananas' }));
+    await waitFor(() => expect(inCart('Organic Bananas')).toBe('3'));
+    expect(cartButton().getAttribute('aria-label')).toBe('Cart, 3 items');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove one Organic Bananas' }));
+    await waitFor(() => expect(inCart('Organic Bananas')).toBe('2'));
+  });
+
+  it('removes the product at 1, going back to "Add to cart"', async () => {
+    renderWith(memoryCart());
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Organic Bananas to cart' }));
+    await waitFor(() => expect(inCart('Organic Bananas')).toBe('1'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Organic Bananas from cart' }));
+
     expect(await screen.findByRole('button', { name: 'Add Organic Bananas to cart' })).toBeTruthy();
-    await waitFor(() => expect(cartButton().getAttribute('aria-label')).toBe('Cart, 1 item'));
-    expect(screen.getByText('Added ✓')).toBeTruthy();
+    expect(inCart('Organic Bananas')).toBeUndefined();
+    await waitFor(() => expect(cartButton().getAttribute('aria-label')).toBe('Cart, 0 items'));
+  });
+
+  it('shows what was already in the cart when the page opens', async () => {
+    renderWith(memoryCart({ initial: [CHEDDAR] }));
+
+    await waitFor(() => expect(inCart('Sharp Cheddar Cheese')).toBe('2'));
+  });
+
+  it('shows the stock limit on the card when + asks for too many', async () => {
+    renderWith(memoryCart({ stock: 2, initial: [CHEDDAR] }));
+    await waitFor(() => expect(inCart('Sharp Cheddar Cheese')).toBe('2'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add one more Sharp Cheddar Cheese' }));
+
+    expect((await screen.findByRole('alert')).textContent).toBe('Only 2 left in stock.');
+    expect(inCart('Sharp Cheddar Cheese')).toBe('2');
+  });
+
+  it('stays in step with changes made on the cart page', async () => {
+    renderWith(memoryCart({ initial: [CHEDDAR] }));
+    await waitFor(() => expect(inCart('Sharp Cheddar Cheese')).toBe('2'));
+    fireEvent.click(cartButton());
+    await screen.findByRole('heading', { name: 'Your cart' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Increase Sharp Cheddar Cheese' }));
+    await screen.findByText('Subtotal (3 items)');
+    fireEvent.click(screen.getByRole('button', { name: 'FreshCart home' }));
+
+    await waitFor(() => expect(inCart('Sharp Cheddar Cheese')).toBe('3'));
   });
 
   it("can't add an out-of-stock product", async () => {

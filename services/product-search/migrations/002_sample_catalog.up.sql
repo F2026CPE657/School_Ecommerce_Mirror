@@ -26,9 +26,16 @@ INSERT INTO products (id, sku, name, description, price, brand, category_id, inv
     ('00000000-0000-4000-b000-000000000010', 'PRD-0010', 'Sourdough Bread', 'Crusty artisan sourdough loaf, baked daily.', 5.99, 'CityBakery', '00000000-0000-4000-a000-000000000007', 20, TRUE),
     ('00000000-0000-4000-b000-000000000011', 'PRD-0011', 'Banana Nut Muffins', 'Four pack of banana nut muffins.', 6.49, 'CityBakery', '00000000-0000-4000-a000-000000000007', 12, FALSE);
 
+-- Photos in the web page's services/web/public/images/products/ (served at
+-- /images/products/<file>). Sharp Cheddar Cheese (0008) and Banana Nut
+-- Muffins (0011) have none yet; the page shows its shared "no image" picture.
 INSERT INTO product_images (product_id, url, sort_order) VALUES
-    ('00000000-0000-4000-b000-000000000001', '/images/products/prd-0001-1.jpg', 0),
-    ('00000000-0000-4000-b000-000000000001', '/images/products/prd-0001-2.jpg', 1),
-    ('00000000-0000-4000-b000-000000000002', '/images/products/prd-0002-1.jpg', 0),
-    ('00000000-0000-4000-b000-000000000006', '/images/products/prd-0006-1.jpg', 0),
-    ('00000000-0000-4000-b000-000000000010', '/images/products/prd-0010-1.jpg', 0);
+    ('00000000-0000-4000-b000-000000000001', '/images/products/banana.jpeg', 0),
+    ('00000000-0000-4000-b000-000000000002', '/images/products/honeycrispapple.jpeg', 0),
+    ('00000000-0000-4000-b000-000000000003', '/images/products/strawberry.jpeg', 0),
+    ('00000000-0000-4000-b000-000000000004', '/images/products/babycarrot.jpeg', 0),
+    ('00000000-0000-4000-b000-000000000005', '/images/products/broccolicrown.jpeg', 0),
+    ('00000000-0000-4000-b000-000000000006', '/images/products/wholemilk.jpeg', 0),
+    ('00000000-0000-4000-b000-000000000007', '/images/products/oatmilk.jpeg', 0),
+    ('00000000-0000-4000-b000-000000000009', '/images/products/mozarella.jpeg', 0),
+    ('00000000-0000-4000-b000-000000000010', '/images/products/sourdoughbread.jpeg', 0);
