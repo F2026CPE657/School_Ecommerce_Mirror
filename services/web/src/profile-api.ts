@@ -5,7 +5,8 @@
  *
  * The profile endpoints need a verified email address: until then they answer
  * EMAIL_NOT_VERIFIED, and `verifyEmail` takes the token from the
- * verification email.
+ * verification email; `resendVerification` sends a new one
+ * (POST /auth/verify/resend).
  */
 
 import { AuthRequestError } from './auth-api.ts';
@@ -31,6 +32,14 @@ export interface AddressInput {
   isDefault?: boolean;
 }
 
+/** What asking for a (new) verification email did. */
+export type ResendResult =
+  | { status: 'sent'; expiresAt: string }
+  /** Nothing to verify: the email is already verified. */
+  | { status: 'verified' }
+  /** An email went out moments ago; another can be sent after this many seconds. */
+  | { status: 'wait'; seconds: number };
+
 export interface ProfileApi {
   getProfile(): Promise<User>;
   updateProfile(changes: ProfileChanges): Promise<User>;
@@ -40,25 +49,30 @@ export interface ProfileApi {
   deleteAddress(addressId: string): Promise<void>;
   /** AUTH-EXT-02: the token from the verification email. */
   verifyEmail(token: string): Promise<void>;
+  /** Emails a new verification code; the previous one stops working. */
+  resendVerification(): Promise<ResendResult>;
 }
 
 const MESSAGES: Record<string, string> = {
   EMAIL_NOT_VERIFIED: 'Verify your email address to manage your profile.',
   ONE_TIME_TOKEN_INVALID: "That verification code isn't valid. Check you copied all of it.",
-  ONE_TIME_TOKEN_EXPIRED: 'That verification code has expired or was already used.',
+  ONE_TIME_TOKEN_EXPIRED: 'That verification code has expired or was replaced by a newer one. Send yourself a new code.',
   FORBIDDEN: "That address isn't available. Refresh the page.",
   VALIDATION_ERROR: 'Please fix the highlighted fields.',
   RATE_LIMITED: 'Too many requests. Wait a moment and try again.',
 };
 
 export function httpProfileApi(creds: ShopperCredentials): ProfileApi {
-  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-    let res;
+  async function send(method: string, path: string, body?: unknown) {
     try {
-      res = await sendAsShopper(creds, method, `/auth${path}`, { body });
+      return await sendAsShopper(creds, method, `/auth${path}`, { body });
     } catch {
       throw new AuthRequestError(0, undefined, "Couldn't reach the server. Check your connection and try again.");
     }
+  }
+
+  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const res = await send(method, path, body);
     if (!res.ok) throw toError(res.status, res.error, res.signedIn);
     return res.body as T;
   }
@@ -76,6 +90,18 @@ export function httpProfileApi(creds: ShopperCredentials): ProfileApi {
     },
     async verifyEmail(token) {
       await call('POST', '/verify', { token });
+    },
+    async resendVerification() {
+      const res = await send('POST', '/verify/resend');
+      if (res.status === 429) {
+        const fromBody = res.error?.details?.retryAfterSeconds;
+        const fromHeader = Number(res.headers.get('Retry-After'));
+        const seconds = typeof fromBody === 'number' ? fromBody : fromHeader > 0 ? fromHeader : 60;
+        return { status: 'wait', seconds: Math.max(1, Math.ceil(seconds)) };
+      }
+      if (!res.ok) throw toError(res.status, res.error, res.signedIn);
+      const body = res.body as { emailVerified?: boolean; expiresAt?: string } | undefined;
+      return body?.emailVerified ? { status: 'verified' } : { status: 'sent', expiresAt: body?.expiresAt ?? '' };
     },
   };
 }

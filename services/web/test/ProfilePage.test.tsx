@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AuthRequestError } from '../src/auth-api.ts';
@@ -73,6 +73,11 @@ function memoryProfile({
         throw new AuthRequestError(400, 'ONE_TIME_TOKEN_INVALID', "That verification code isn't valid.");
       user = { ...user, emailVerified: true };
     }),
+    resendVerification: vi.fn(async () =>
+      user.emailVerified
+        ? { status: 'verified' as const }
+        : { status: 'sent' as const, expiresAt: new Date(Date.now() + 86_400_000).toISOString() },
+    ),
   };
   return api;
 }
@@ -291,6 +296,7 @@ describe('an unverified email', () => {
     expect(await screen.findByRole('heading', { name: 'Verify your email address' })).toBeTruthy();
     // The saved addresses don't need it.
     expect(await screen.findByText(/12 Orchard Lane/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'I already have a code' }));
     type('Verification code from the email', 'wrong');
     fireEvent.click(screen.getByRole('button', { name: 'Verify email' }));
     expect(await screen.findByText(/isn't valid/)).toBeTruthy();
@@ -300,6 +306,72 @@ describe('an unverified email', () => {
 
     expect(await screen.findByRole('region', { name: 'Account details' })).toBeTruthy();
     expect(api.verifyEmail).toHaveBeenLastCalledWith('good-token');
+  });
+});
+
+describe('sending a verification code', () => {
+  it('starts with Send code, then asks for the code and offers a resend after a minute', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = memoryProfile({ verified: false });
+      renderProfile(api);
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Send code' }));
+
+      expect((await screen.findByRole('status')).textContent).toMatch(
+        /sent a new code to ada@example.com\. It works for 24 hours/,
+      );
+      expect(api.resendVerification).toHaveBeenCalledTimes(1);
+      const resend = screen.getByRole('button', { name: /Resend code in \d+s/ }) as HTMLButtonElement;
+      expect(resend.disabled).toBe(true);
+
+      await act(() => vi.advanceTimersByTimeAsync(61_000));
+      fireEvent.click(screen.getByRole('button', { name: 'Resend code' }));
+      await waitFor(() => expect(api.resendVerification).toHaveBeenCalledTimes(2));
+
+      type('Verification code from the email', 'good-token');
+      fireEvent.click(screen.getByRole('button', { name: 'Verify email' }));
+      expect(await screen.findByRole('region', { name: 'Account details' })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('says a code went out moments ago when Auth asks to wait', async () => {
+    const api = memoryProfile({ verified: false });
+    api.resendVerification = vi.fn(async () => ({ status: 'wait' as const, seconds: 30 }));
+    renderProfile(api);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Send code' }));
+
+    expect((await screen.findByRole('status')).textContent).toMatch(/moments ago/);
+    expect(screen.getByRole('button', { name: /Resend code in (29|30)s/ })).toBeTruthy();
+  });
+
+  it('shows the profile if the email turns out to be verified already', async () => {
+    const api = memoryProfile({ verified: false });
+    api.resendVerification = vi.fn(async () => {
+      await api.verifyEmail('good-token');
+      return { status: 'verified' as const };
+    });
+    renderProfile(api);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Send code' }));
+
+    expect(await screen.findByRole('region', { name: 'Account details' })).toBeTruthy();
+  });
+
+  it('reports a failure to send', async () => {
+    const api = memoryProfile({ verified: false });
+    api.resendVerification = vi.fn(async () => {
+      throw new AuthRequestError(0, undefined, "Couldn't reach the server.");
+    });
+    renderProfile(api);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Send code' }));
+
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Couldn't reach the server/);
+    expect(screen.getByRole('button', { name: 'Send code' })).toBeTruthy();
   });
 });
 

@@ -245,6 +245,7 @@ describe('the profile link', () => {
       },
       deleteAddress: async () => undefined,
       verifyEmail: async () => undefined,
+      resendVerification: async () => ({ status: 'verified' as const }),
     });
     render(
       <Storefront

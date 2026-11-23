@@ -97,10 +97,73 @@ function LoadError({ message: text, onRetry }: { message: string; onRetry: () =>
 
 // --- Verify the email first ---------------------------------------------------------
 
+/** How long the page waits before offering another code (Auth allows one a minute). */
+const RESEND_WAIT_SECONDS = 60;
+
+/** Whole seconds until `deadline` (ms since epoch), ticking down once a second. */
+function useSecondsUntil(deadline: number): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+    if (deadline <= Date.now()) return;
+    const id = setInterval(() => {
+      const t = Date.now();
+      setNow(t);
+      if (t >= deadline) clearInterval(id);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [deadline]);
+  return Math.max(0, Math.ceil((deadline - now) / 1000));
+}
+
+/** "It works for 24 hours." from the code's expiry time, or nothing if it can't be read. */
+function validFor(expiresAt: string): string {
+  const hours = Math.round((Date.parse(expiresAt) - Date.now()) / 3_600_000);
+  if (!Number.isFinite(hours) || hours < 1) return '';
+  return ` It works for ${hours} ${hours === 1 ? 'hour' : 'hours'}.`;
+}
+
+/**
+ * Two steps: first send a code (or say you already have one), then type it
+ * in, with "Resend code" for a lost or expired one.
+ */
 function VerifyEmail({ api, email, onVerified }: { api: ProfileApi; email: string; onVerified: () => void }) {
+  const [step, setStep] = useState<'start' | 'enter'>('start');
+  const [notice, setNotice] = useState<string>();
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string>();
+  const [resendAt, setResendAt] = useState(0);
+  const wait = useSecondsUntil(resendAt);
+
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+
+  async function sendCode() {
+    setSending(true);
+    setSendError(undefined);
+    try {
+      const result = await api.resendVerification();
+      if (result.status === 'verified') {
+        onVerified();
+        return;
+      }
+      if (result.status === 'sent') {
+        setNotice(`We sent a new code to ${email}.${validFor(result.expiresAt)} Any earlier code no longer works.`);
+        setResendAt(Date.now() + RESEND_WAIT_SECONDS * 1000);
+        setToken('');
+        setError(undefined);
+      } else {
+        setNotice(`We sent a code to ${email} moments ago. Check your inbox, including spam.`);
+        setResendAt(Date.now() + result.seconds * 1000);
+      }
+      setStep('enter');
+    } catch (err) {
+      setSendError(message(err));
+    } finally {
+      setSending(false);
+    }
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -116,30 +179,62 @@ function VerifyEmail({ api, email, onVerified }: { api: ProfileApi; email: strin
     }
   }
 
+  const sendFailed = sendError && (
+    <p className="status error" role="alert">
+      {sendError}
+    </p>
+  );
+
   return (
     <section className="profile-card" aria-labelledby="verify-heading">
       <h3 id="verify-heading">Verify your email address</h3>
-      <p>
-        To see and edit your name and phone number, first verify <strong>{email}</strong>. We sent a verification link
-        to that address when you created your account. Your saved addresses work either way.
-      </p>
-      <form className="verify-form" onSubmit={submit} noValidate>
-        <Field id="verify-token" label="Verification code from the email" error={error}>
-          <input
-            {...inputProps('verify-token', error)}
-            autoComplete="one-time-code"
-            spellCheck={false}
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-          />
-        </Field>
-        <button type="submit" disabled={busy || !token.trim()}>
-          {busy ? 'Verifying…' : 'Verify email'}
-        </button>
-      </form>
+
+      {step === 'start' ? (
+        <>
+          <p>
+            To see and edit your name and phone number, verify <strong>{email}</strong>. We'll email you a
+            verification code to enter here. Your saved addresses work either way.
+          </p>
+          <div className="verify-actions">
+            <button type="button" onClick={sendCode} disabled={sending}>
+              {sending ? 'Sending…' : 'Send code'}
+            </button>
+            <button type="button" className="link" onClick={() => setStep('enter')}>
+              I already have a code
+            </button>
+          </div>
+          {sendFailed}
+        </>
+      ) : (
+        <>
+          <p role="status">{notice ?? `Enter the verification code we emailed to ${email}.`}</p>
+          <form className="verify-form" onSubmit={submit} noValidate>
+            <Field id="verify-token" label="Verification code from the email" error={error}>
+              <input
+                {...inputProps('verify-token', error)}
+                autoComplete="one-time-code"
+                spellCheck={false}
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+              />
+            </Field>
+            <button type="submit" disabled={busy || !token.trim()}>
+              {busy ? 'Verifying…' : 'Verify email'}
+            </button>
+          </form>
+          <p className="verify-resend">
+            Didn't get it, or did it expire?{' '}
+            <button type="button" className="link" onClick={sendCode} disabled={sending || wait > 0}>
+              {sending ? 'Sending…' : wait > 0 ? `Resend code in ${wait}s` : 'Resend code'}
+            </button>
+          </p>
+          {sendFailed}
+        </>
+      )}
+
       <p className="summary-note">
-        Development: emails aren't sent yet. With <code>npm run dev:auth</code> the code is printed in the Auth
-        service's log; the Docker setup (<code>npm run integrate</code>) hides it.
+        Development: no real email is sent yet. The code is printed in the Auth service's log:{' '}
+        <code>npm run integrate:logs -- auth</code> for the Docker setup, or the <code>npm run dev:auth</code> terminal.
       </p>
     </section>
   );

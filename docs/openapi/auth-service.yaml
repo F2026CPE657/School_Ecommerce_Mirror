@@ -263,6 +263,80 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /auth/verify/resend:
+    post:
+      tags: [Registration and Verification]
+      operationId: resendVerificationEmail
+      summary: Resend Verification Email
+      description: >
+        Emails the signed-in user a new email-verification token, so a lost or
+        expired code is not a dead end. Any unused earlier token stops working
+        (it then yields ONE_TIME_TOKEN_EXPIRED). At most one email per user per
+        60 seconds, counting the one sent at registration. Not in Auth ICD
+        v1.2: a proposed addition to the AUTH-EXT interfaces.
+      x-traces-to:
+        - FR-1.5
+        - FR-1.6
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The email is already verified; nothing was sent.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [emailVerified]
+                properties:
+                  emailVerified:
+                    type: boolean
+                    enum: [true]
+              example:
+                emailVerified: true
+        '202':
+          description: A new verification email has been handed to the Notification Component.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [emailVerified, expiresAt]
+                properties:
+                  emailVerified:
+                    type: boolean
+                    enum: [false]
+                  expiresAt:
+                    type: string
+                    format: date-time
+                    description: When the new token expires.
+              example:
+                emailVerified: false
+                expiresAt: "2026-09-15T18:30:00Z"
+        '401':
+          $ref: '#/components/responses/AccessTokenUnauthorized'
+        '429':
+          description: >
+            RATE_LIMITED - a verification email was sent to this user less than
+            60 seconds ago (details.retryAfterSeconds and the Retry-After header
+            say how long to wait), or the gateway's per-IP limit was reached.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: RATE_LIMITED
+                  message: A verification email was sent recently. Try again shortly.
+                  details:
+                    retryAfterSeconds: 42
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /auth/login:
     post:
       tags: [Authentication and Sessions]

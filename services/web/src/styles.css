@@ -1998,6 +1998,24 @@ button.user:hover:not(:disabled) {
   align-self: flex-start;
 }
 
+.verify-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  margin: 4px 0;
+}
+
+.verify-resend {
+  margin: 14px 0 0;
+  color: var(--muted);
+}
+
+button.link:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
 .address-list {
   display: flex;
   flex-direction: column;

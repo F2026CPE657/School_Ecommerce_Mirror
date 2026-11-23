@@ -57,6 +57,29 @@ describe('httpProfileApi', () => {
     ]);
   });
 
+  it('asks for a new verification code and reads each answer', async () => {
+    const sent = api(() => Response.json({ emailVerified: false, expiresAt: '2026-11-24T10:00:00.000Z' }, { status: 202 }));
+    await expect(sent.client.resendVerification()).resolves.toEqual({ status: 'sent', expiresAt: '2026-11-24T10:00:00.000Z' });
+    expect(sent.calls()[0]).toEqual(['/api/auth/verify/resend', expect.objectContaining({ method: 'POST' })]);
+
+    const verified = api(() => Response.json({ emailVerified: true }));
+    await expect(verified.client.resendVerification()).resolves.toEqual({ status: 'verified' });
+
+    const wait = api(() =>
+      Response.json(
+        { error: { code: 'RATE_LIMITED', message: 'x', details: { retryAfterSeconds: 42 } } },
+        { status: 429, headers: { 'Retry-After': '42' } },
+      ),
+    );
+    await expect(wait.client.resendVerification()).resolves.toEqual({ status: 'wait', seconds: 42 });
+
+    // The gateway's own limit has only the header.
+    const gateway = api(() =>
+      Response.json({ error: { code: 'RATE_LIMITED', message: 'x', details: {} } }, { status: 429, headers: { 'Retry-After': '7' } }),
+    );
+    await expect(gateway.client.resendVerification()).resolves.toEqual({ status: 'wait', seconds: 7 });
+  });
+
   it('explains EMAIL_NOT_VERIFIED and carries field errors', async () => {
     const unverified = api(() =>
       Response.json({ error: { code: 'EMAIL_NOT_VERIFIED', message: 'x', details: {} } }, { status: 403 }),
