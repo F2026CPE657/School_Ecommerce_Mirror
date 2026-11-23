@@ -102,18 +102,18 @@ const RESEND_WAIT_SECONDS = 60;
 
 /** Whole seconds until `deadline` (ms since epoch), ticking down once a second. */
 function useSecondsUntil(deadline: number): number {
-  const [now, setNow] = useState(() => Date.now());
+  // The tick only re-renders; the time is read fresh, so the first render
+  // after a new deadline is already right.
+  const [, setTick] = useState(0);
   useEffect(() => {
-    setNow(Date.now());
     if (deadline <= Date.now()) return;
     const id = setInterval(() => {
-      const t = Date.now();
-      setNow(t);
-      if (t >= deadline) clearInterval(id);
+      setTick((n) => n + 1);
+      if (Date.now() >= deadline) clearInterval(id);
     }, 1000);
     return () => clearInterval(id);
   }, [deadline]);
-  return Math.max(0, Math.ceil((deadline - now) / 1000));
+  return Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
 }
 
 /** "It works for 24 hours." from the code's expiry time, or nothing if it can't be read. */

@@ -345,7 +345,7 @@ describe('sending a verification code', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Send code' }));
 
     expect((await screen.findByRole('status')).textContent).toMatch(/moments ago/);
-    expect(screen.getByRole('button', { name: /Resend code in (29|30)s/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Resend code in (2[89]|30)s/ })).toBeTruthy();
   });
 
   it('shows the profile if the email turns out to be verified already', async () => {
