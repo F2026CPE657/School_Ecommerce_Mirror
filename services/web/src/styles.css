@@ -1857,3 +1857,193 @@ button.thumb img {
     font-size: 1.35rem;
   }
 }
+
+/* --- Profile page --- */
+
+/* The avatar and name in the navigation bar open the profile. */
+button.user {
+  padding: 4px 8px 4px 4px;
+  font-weight: 500;
+  color: inherit;
+  background: none;
+  border-radius: 999px;
+}
+
+button.user:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.profile-page {
+  max-width: 760px;
+  margin: 0 auto;
+  padding-top: 8px;
+}
+
+.profile-page h2 {
+  margin: 24px 0 16px;
+}
+
+.profile-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 20px;
+  padding: 20px 22px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+
+.profile-card h3 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+
+.profile-card p {
+  margin: 0;
+}
+
+.profile-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.profile-facts {
+  display: grid;
+  gap: 0;
+  margin: 0;
+}
+
+.profile-facts div {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr);
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.profile-facts div:first-child {
+  border-top: none;
+}
+
+.profile-facts dt {
+  color: var(--muted);
+}
+
+.profile-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  .profile-facts div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.tag.warn {
+  color: var(--text);
+  background: var(--warning-bg);
+  border-color: var(--warning-border);
+}
+
+.profile-form,
+.verify-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.address-form {
+  padding: 16px;
+  background: var(--surface-2);
+  border-radius: var(--radius-sm);
+}
+
+.address-form h4 {
+  margin: 0;
+}
+
+.field .readonly {
+  margin: 0;
+  padding: 10px 0 2px;
+}
+
+.checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.checkbox input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.verify-form {
+  max-width: 460px;
+}
+
+.verify-form button {
+  align-self: flex-start;
+}
+
+.address-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.address-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.address-item[aria-busy='true'] {
+  opacity: 0.6;
+}
+
+.address-text {
+  margin: 0;
+}
+
+.address-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  font-size: 0.9rem;
+}
+
+button.danger {
+  padding: 6px 12px;
+  color: #fff;
+  background: var(--danger);
+}
+
+button.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 85%, black);
+}
+
+button.link.danger-link {
+  color: var(--danger);
+}

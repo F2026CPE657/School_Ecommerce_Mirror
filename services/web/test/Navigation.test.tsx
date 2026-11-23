@@ -230,3 +230,43 @@ describe('the search box in the navigation bar', () => {
     expect(await screen.findByText('All 11 products')).toBeTruthy();
   });
 });
+
+describe('the profile link', () => {
+  it('shows for a signed-in user and opens the profile', async () => {
+    const profile = () => ({
+      getProfile: async () => SESSION.user,
+      updateProfile: async () => SESSION.user,
+      listAddresses: async () => [],
+      addAddress: async () => {
+        throw new Error('unused');
+      },
+      updateAddress: async () => {
+        throw new Error('unused');
+      },
+      deleteAddress: async () => undefined,
+      verifyEmail: async () => undefined,
+    });
+    render(
+      <Storefront
+        search={stubSearchProducts}
+        categories={stubListCategories}
+        auth={auth}
+        cart={cart}
+        checkout={checkout}
+        profile={profile}
+        initialSession={SESSION}
+      />,
+    );
+    const nav = within(screen.getByRole('navigation', { name: 'Main' }));
+
+    fireEvent.click(nav.getByRole('button', { name: 'Profile' }));
+
+    expect(await screen.findByRole('heading', { name: 'Your profile' })).toBeTruthy();
+    expect(nav.getByRole('button', { name: 'Profile' }).getAttribute('aria-current')).toBe('page');
+  });
+
+  it("isn't there for a guest", () => {
+    const nav = renderSite();
+    expect(nav.queryByRole('button', { name: 'Profile' })).toBeNull();
+  });
+});

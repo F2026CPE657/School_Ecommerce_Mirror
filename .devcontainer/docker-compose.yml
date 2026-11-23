@@ -143,6 +143,11 @@ services:
       # spoof it from a public address, since only private-range hops are trusted.
       TRUST_PROXY: uniquelocal
       AUTH_DB_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/integrationdb
+      # Dev deployment only: until a real email sender exists, Auth prints the
+      # email-verification and password-reset codes in its log
+      # (npm run integrate:logs -- auth) instead of "[redacted]". Its only
+      # other effect is fuller error pages. Never use this setting in production.
+      NODE_ENV: development
   product-search:
     <<: *integration-service
     build:
