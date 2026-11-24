@@ -7,6 +7,11 @@ dist/
 # Test coverage reports
 coverage/
 
+# Playwright's defaults, in case it's run without services/web's config
+# (which writes to node_modules/.cache/freshcart-e2e instead)
+test-results/
+playwright-report/
+
 # Local environment overrides
 .env
 ./claude/settings.local.json

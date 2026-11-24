@@ -12,6 +12,12 @@ sudo chown -R node:node /workspace/node_modules
 echo "==> Installing npm packages..."
 npm install
 
+# The storefront's browser tests (npm run test:e2e) need Chromium and the
+# Linux libraries it links against (libnspr4, libnss3, ...). Chromium only,
+# to keep the download small.
+echo "==> Installing Playwright's Chromium and its system libraries..."
+npx playwright install --with-deps chromium
+
 echo "==> Setup complete!"
 echo "==> Initializing database..."
 
