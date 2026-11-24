@@ -7,7 +7,8 @@ dist/
 # Test coverage reports
 coverage/
 
-# Playwright results (traces and screenshots of failures, the HTML report)
+# Playwright's defaults, in case it's run without services/web's config
+# (which writes to node_modules/.cache/freshcart-e2e instead)
 test-results/
 playwright-report/
 
