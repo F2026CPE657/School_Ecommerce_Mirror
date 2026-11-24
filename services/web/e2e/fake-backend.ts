@@ -1,14 +1,16 @@
 import { test as base } from '@playwright/test';
 import type { Page, Route } from '@playwright/test';
 
-import { stubSearchProducts, STUB_PRODUCTS } from '../src/api.ts';
+import { ApiRequestError, stubGetProduct, stubListCategories, stubSearchProducts, STUB_PRODUCTS } from '../src/api.ts';
+import type { ProductSearch, ProductSort } from '../src/api.ts';
 
 /**
  * A stand-in for the API gateway. Every request the page makes to /api is
  * caught in the browser (page.route) and answered here, so the tests need no
- * running services or database. It covers only what the tests use: product
- * search (ICD PCAT-EXT-01), the guest cart (CART-EXT-01/02) and login
- * (AUTH-EXT-03). Responses follow the shapes in docs/openapi.
+ * running services or database. It covers only what the tests use: the
+ * catalog (ICD PCAT-EXT-01 search, -02 product details, -03 categories, all
+ * answered by the stubs in src/api.ts), the guest cart (CART-EXT-01..04) and
+ * login (AUTH-EXT-03). Responses follow the shapes in docs/openapi.
  *
  * Anything else gets a 501, so a test that strays outside this fake fails
  * loudly instead of hanging.
@@ -21,6 +23,8 @@ export const TEST_USER = {
 };
 
 interface Line {
+  /** The cart item's id; stays the same while the line exists. */
+  id: string;
   productId: string;
   quantity: number;
 }
@@ -33,6 +37,7 @@ export interface FakeBackend {
 export async function useFakeBackend(page: Page): Promise<FakeBackend> {
   let searchDown = false;
   const lines: Line[] = [];
+  let nextItem = 1;
 
   await page.route('**/api/**', async (route) => {
     const request = route.request();
@@ -42,27 +47,51 @@ export async function useFakeBackend(page: Page): Promise<FakeBackend> {
 
     if (method === 'GET' && path === '/products') {
       if (searchDown) return json(route, 503, error('SERVICE_UNAVAILABLE', 'Product search is down'));
-      const page = url.searchParams.get('page');
-      const pageSize = url.searchParams.get('pageSize');
-      return json(
-        route,
-        200,
-        await stubSearchProducts({
-          query: url.searchParams.get('query') ?? undefined,
-          page: page ? Number(page) : undefined,
-          pageSize: pageSize ? Number(pageSize) : undefined,
-        }),
-      );
+      const param = (name: string) => url.searchParams.get(name) ?? undefined;
+      const page = param('page');
+      const pageSize = param('pageSize');
+      const search: ProductSearch = {
+        query: param('query'),
+        category: param('category'),
+        priceMin: param('priceMin'),
+        priceMax: param('priceMax'),
+        brand: param('brand'),
+        sort: param('sort') as ProductSort | undefined,
+        page: page ? Number(page) : undefined,
+        pageSize: pageSize ? Number(pageSize) : undefined,
+      };
+      return answer(route, () => stubSearchProducts(search));
+    }
+
+    const productId = path.match(/^\/products\/([^/]+)$/)?.[1];
+    if (method === 'GET' && productId) return answer(route, () => stubGetProduct(decodeURIComponent(productId)));
+
+    if (method === 'GET' && path === '/categories') {
+      return answer(route, () => stubListCategories(url.searchParams.get('parentId') ?? undefined));
     }
 
     if (method === 'GET' && path === '/cart') return json(route, 200, cart(lines));
 
     if (method === 'POST' && path === '/cart/items') {
-      const { productId, quantity } = request.postDataJSON() as Line;
+      const { productId, quantity } = request.postDataJSON() as { productId: string; quantity: number };
       const line = lines.find((l) => l.productId === productId);
       if (line) line.quantity += quantity;
-      else lines.push({ productId, quantity });
+      else lines.push({ id: `item-${nextItem++}`, productId, quantity });
       return json(route, 201, cart(lines));
+    }
+
+    const itemId = path.match(/^\/cart\/items\/([^/]+)$/)?.[1];
+    const index = itemId ? lines.findIndex((l) => l.id === decodeURIComponent(itemId)) : -1;
+    if (itemId && index < 0) return json(route, 403, error('FORBIDDEN', 'That item is not in your cart'));
+
+    if (method === 'PATCH' && itemId) {
+      lines[index]!.quantity = (request.postDataJSON() as { quantity: number }).quantity;
+      return json(route, 200, cart(lines));
+    }
+
+    if (method === 'DELETE' && itemId) {
+      lines.splice(index, 1);
+      return json(route, 200, cart(lines));
     }
 
     if (method === 'POST' && path === '/auth/login') {
@@ -100,17 +129,27 @@ function json(route: Route, status: number, body: unknown) {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 }
 
+/** Answers with what a stub returns, or with the error it throws as the service would. */
+async function answer(route: Route, stub: () => Promise<unknown>) {
+  try {
+    return await json(route, 200, await stub());
+  } catch (err) {
+    if (err instanceof ApiRequestError) return json(route, err.status, error(err.code ?? 'ERROR', err.message));
+    throw err;
+  }
+}
+
 function error(code: string, message: string) {
   return { error: { code, message } };
 }
 
 /** The cart as the Cart Service returns it (OpenAPI Cart). */
 function cart(lines: Line[]) {
-  const items = lines.map((line, i) => {
+  const items = lines.map((line) => {
     const product = STUB_PRODUCTS.find((p) => p.id === line.productId);
     if (!product) throw new Error(`Unknown product ${line.productId}`);
     return {
-      id: `item-${i + 1}`,
+      id: line.id,
       productId: line.productId,
       name: product.name,
       quantity: line.quantity,

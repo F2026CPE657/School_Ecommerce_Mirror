@@ -10,7 +10,7 @@ test.describe('browsing', () => {
     await page.goto('/');
 
     await expect(page).toHaveTitle('FreshCart');
-    await expect(page.getByRole('heading', { name: 'FreshCart' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'FreshCart home' })).toBeVisible();
     await expect(page.getByText('All 11 products')).toBeVisible();
     await expect(page.getByRole('listitem').filter({ has: page.getByRole('heading', { level: 2 }) })).toHaveCount(11);
   });
@@ -58,7 +58,9 @@ test.describe('cart', () => {
 
     await page.getByRole('button', { name: 'Add Whole Milk to cart' }).click();
     await expect(page.getByRole('button', { name: 'Cart, 1 item' })).toBeVisible();
-    await page.getByRole('button', { name: 'Add Whole Milk to cart' }).click();
+    // Once in the cart, the card's button becomes a − 1 + stepper.
+    await page.getByRole('button', { name: 'Add one more Whole Milk' }).click();
+    await expect(page.getByRole('group', { name: 'Whole Milk in cart' })).toContainText('2');
     await page.getByRole('button', { name: 'Add Sourdough Bread to cart' }).click();
     await expect(page.getByRole('button', { name: 'Cart, 3 items' })).toBeVisible();
 
