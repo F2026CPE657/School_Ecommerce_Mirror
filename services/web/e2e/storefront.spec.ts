@@ -10,7 +10,7 @@ test.describe('browsing', () => {
     await page.goto('/');
 
     await expect(page).toHaveTitle('FreshCart');
-    await expect(page.getByRole('heading', { name: 'FreshCart' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'FreshCart home' })).toBeVisible();
     await expect(page.getByText('All 11 products')).toBeVisible();
     await expect(page.getByRole('listitem').filter({ has: page.getByRole('heading', { level: 2 }) })).toHaveCount(11);
   });
@@ -18,13 +18,27 @@ test.describe('browsing', () => {
   test('searching narrows the results', async ({ page }) => {
     await page.goto('/');
 
+    // Not a category or brand name, so it searches product names and descriptions.
+    await page.getByRole('searchbox', { name: 'Search products' }).fill('banana');
+    await page.getByRole('button', { name: 'Search' }).click();
+
+    await expect(page.getByText('2 products for “banana”')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Organic Bananas' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Banana Nut Muffins' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Whole Milk' })).toBeHidden();
+  });
+
+  test('searching for a category name shows that category', async ({ page }) => {
+    await page.goto('/');
+
     await page.getByRole('searchbox', { name: 'Search products' }).fill('milk');
     await page.getByRole('button', { name: 'Search' }).click();
 
-    await expect(page.getByText('2 products for “milk”')).toBeVisible();
+    await expect(page.getByText('2 products in Milk')).toBeVisible();
+    await expect(page.getByText('Showing the Milk category.')).toBeVisible();
+    await expect(page.getByRole('radio', { name: 'Milk' })).toBeChecked();
     await expect(page.getByRole('heading', { name: 'Whole Milk' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Oat Milk' })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Organic Bananas' })).toBeHidden();
   });
 
   test('a search with no matches says so', async ({ page }) => {
@@ -58,7 +72,9 @@ test.describe('cart', () => {
 
     await page.getByRole('button', { name: 'Add Whole Milk to cart' }).click();
     await expect(page.getByRole('button', { name: 'Cart, 1 item' })).toBeVisible();
-    await page.getByRole('button', { name: 'Add Whole Milk to cart' }).click();
+    // Once in the cart, the card's button becomes a − 1 + stepper.
+    await page.getByRole('button', { name: 'Add one more Whole Milk' }).click();
+    await expect(page.getByRole('group', { name: 'Whole Milk in cart' })).toContainText('2');
     await page.getByRole('button', { name: 'Add Sourdough Bread to cart' }).click();
     await expect(page.getByRole('button', { name: 'Cart, 3 items' })).toBeVisible();
 
@@ -69,6 +85,22 @@ test.describe('cart', () => {
     await expect(page.getByRole('spinbutton', { name: 'Sourdough Bread quantity' })).toHaveValue('1');
     // 2 × $3.49 + $5.99
     await expect(page.getByRole('complementary', { name: 'Order summary' })).toContainText('Subtotal (3 items)$12.97');
+  });
+
+  test("the card's − button takes one away, then removes it", async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Add Oat Milk to cart' }).click();
+    await page.getByRole('button', { name: 'Add one more Oat Milk' }).click();
+    await expect(page.getByRole('button', { name: 'Cart, 2 items' })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Remove one Oat Milk' }).click();
+    await expect(page.getByRole('group', { name: 'Oat Milk in cart' })).toContainText('1');
+    await expect(page.getByRole('button', { name: 'Cart, 1 item' })).toBeVisible();
+
+    // At 1, the − button removes the product and the card goes back to "Add to cart".
+    await page.getByRole('button', { name: 'Remove Oat Milk from cart' }).click();
+    await expect(page.getByRole('button', { name: 'Add Oat Milk to cart' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Cart, 0 items' })).toBeVisible();
   });
 
   test('an empty cart offers to start shopping', async ({ page }) => {
