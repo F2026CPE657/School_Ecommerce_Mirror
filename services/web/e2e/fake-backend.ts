@@ -67,7 +67,9 @@ export async function useFakeBackend(page: Page): Promise<FakeBackend> {
     if (method === 'GET' && productId) return answer(route, () => stubGetProduct(decodeURIComponent(productId)));
 
     if (method === 'GET' && path === '/categories') {
-      return answer(route, () => stubListCategories(url.searchParams.get('parentId') ?? undefined));
+      // The service wraps the list ({ categories: [...] }); the stub returns it bare.
+      const parentId = url.searchParams.get('parentId') ?? undefined;
+      return answer(route, async () => ({ categories: await stubListCategories(parentId) }));
     }
 
     if (method === 'GET' && path === '/cart') return json(route, 200, cart(lines));
