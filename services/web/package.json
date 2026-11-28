@@ -9,7 +9,10 @@
     "build": "vite build",
     "start": "node src/server.ts",
     "test": "vitest run",
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "test:e2e": "playwright test",
+    "test:e2e:ui": "playwright test --ui --ui-host=0.0.0.0 --ui-port=9324",
+    "test:e2e:report": "playwright show-report ../../node_modules/.cache/freshcart-e2e/report --host 0.0.0.0 --port 9323"
   },
   "dependencies": {
     "@ecommerce/shared": "*",
@@ -19,6 +22,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.64.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@types/react": "^19.3.0",
