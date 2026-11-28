@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { stubSearchProducts } from '../src/api.ts';
 import type { PaginatedProducts, ProductSearch } from '../src/api.ts';
-import { App, PAGE_SIZE, PLACEHOLDER_IMAGE } from '../src/App.tsx';
+import { App, PAGE_SIZE, PLACEHOLDER_IMAGE, pageNumbers } from '../src/App.tsx';
 
 afterEach(cleanup);
 
@@ -165,6 +165,57 @@ describe('pagination', () => {
     search('milk');
     expect(await screen.findByText('Page 1 of 3')).toBeTruthy();
     expect(searchFn).toHaveBeenLastCalledWith({ query: 'milk', page: 1, pageSize: PAGE_SIZE });
+  });
+
+  it('jumps straight to a numbered page and says which products are showing', async () => {
+    const searchFn = vi.fn(async ({ page: n = 1 }: ProductSearch) => page([], n, 3));
+    render(<App search={searchFn} />);
+    expect(await screen.findByText('Showing 1–12 of 30')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Page 1' }).getAttribute('aria-current')).toBe('page');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Page 3' }));
+
+    expect(await screen.findByText('Showing 25–30 of 30')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Page 3' }).getAttribute('aria-current')).toBe('page');
+    expect(searchFn).toHaveBeenLastCalledWith(expect.objectContaining({ page: 3, pageSize: PAGE_SIZE }));
+  });
+
+  it('shows more per page when asked, starting again from page 1', async () => {
+    const searchFn = vi.fn(async ({ page: n = 1, pageSize = PAGE_SIZE }: ProductSearch) => ({
+      items: [],
+      page: n,
+      pageSize,
+      totalItems: 30,
+      totalPages: Math.ceil(30 / pageSize),
+    }));
+    render(<App search={searchFn} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Page 2' }));
+    await screen.findByText('Showing 13–24 of 30');
+
+    fireEvent.change(screen.getByRole('combobox', { name: /per page/ }), { target: { value: '24' } });
+
+    expect(await screen.findByText('Showing 1–24 of 30')).toBeTruthy();
+    expect(searchFn).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, pageSize: 24 }));
+    expect(screen.getByText('Page 1 of 2')).toBeTruthy();
+  });
+});
+
+describe('pageNumbers', () => {
+  it('lists every page when there are few', () => {
+    expect(pageNumbers(1, 1)).toEqual([1]);
+    expect(pageNumbers(2, 4)).toEqual([1, 2, 3, 4]);
+    expect(pageNumbers(4, 5)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('puts gaps around the current page in a long list', () => {
+    expect(pageNumbers(1, 10)).toEqual([1, 2, 'gap', 10]);
+    expect(pageNumbers(5, 10)).toEqual([1, 'gap', 4, 5, 6, 'gap', 10]);
+    expect(pageNumbers(10, 10)).toEqual([1, 'gap', 9, 10]);
+  });
+
+  it('never hides a single page behind a gap', () => {
+    expect(pageNumbers(4, 10)).toEqual([1, 2, 3, 4, 5, 'gap', 10]);
+    expect(pageNumbers(7, 10)).toEqual([1, 'gap', 6, 7, 8, 9, 10]);
   });
 });
 

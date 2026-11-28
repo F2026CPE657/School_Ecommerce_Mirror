@@ -15,6 +15,9 @@ import { CheckoutPage } from './CheckoutPage.tsx';
 import { localTokenStore } from './client.ts';
 import type { ShopperCredentials } from './client.ts';
 import { OrdersPage } from './OrdersPage.tsx';
+import { httpProfileApi } from './profile-api.ts';
+import type { ProfileApi } from './profile-api.ts';
+import { ProfilePage } from './ProfilePage.tsx';
 import { stubPaymentSdk } from './payment-sdk.ts';
 import type { PaymentSdk } from './payment-sdk.ts';
 import { SearchBox } from './SearchBox.tsx';
@@ -29,6 +32,7 @@ type View =
   | { name: 'cart' }
   | { name: 'checkout' }
   | { name: 'orders' }
+  | { name: 'profile' }
   | { name: 'login'; email?: string; notice?: string; then?: View }
   | { name: 'register'; email?: string };
 
@@ -42,6 +46,7 @@ export function Storefront({
   auth,
   cart: makeCartApi = httpCartApi,
   checkout: makeCheckoutApi = httpCheckoutApi,
+  profile: makeProfileApi = httpProfileApi,
   payments = stubPaymentSdk,
   initialSession = loadSession(),
 }: {
@@ -54,6 +59,7 @@ export function Storefront({
   /** Pass stable functions: a new one rebuilds the client (and reloads the cart). */
   cart?: MakeApi<CartApi>;
   checkout?: MakeApi<CheckoutApi>;
+  profile?: MakeApi<ProfileApi>;
   payments?: PaymentSdk;
   initialSession?: Session;
 }) {
@@ -92,6 +98,7 @@ export function Storefront({
   );
   const cartApi = useMemo(() => makeCartApi(creds), [makeCartApi, creds]);
   const checkoutApi = useMemo(() => makeCheckoutApi(creds), [makeCheckoutApi, creds]);
+  const profileApi = useMemo(() => makeProfileApi(creds), [makeProfileApi, creds]);
   const cart = useCart(cartApi, session?.user.id ?? 'guest');
 
   async function signOut() {
@@ -170,6 +177,18 @@ export function Storefront({
                 </button>
               </li>
             )}
+            {session && (
+              <li>
+                <button
+                  type="button"
+                  className="nav-link"
+                  aria-current={view.name === 'profile' ? 'page' : undefined}
+                  onClick={() => setView({ name: 'profile' })}
+                >
+                  Profile
+                </button>
+              </li>
+            )}
           </ul>
 
           <SearchBox
@@ -182,12 +201,17 @@ export function Storefront({
           <div className="nav-actions">
             {session ? (
               <>
-                <span className="user">
+                <button
+                  type="button"
+                  className="user"
+                  title="Your profile"
+                  onClick={() => setView({ name: 'profile' })}
+                >
                   <span className="avatar" aria-hidden="true">
                     {session.user.displayName.charAt(0).toUpperCase()}
                   </span>
                   <span className="greeting">Hi, {session.user.displayName}</span>
-                </span>
+                </button>
                 <button type="button" className="link" onClick={signOut}>
                   Sign out
                 </button>
@@ -258,6 +282,17 @@ export function Storefront({
             onCreateAccount={(email) => setView({ name: 'register', email })}
             onViewOrders={() => setView({ name: 'orders' })}
             onShop={shop}
+          />
+        </div>
+      )}
+
+      {view.name === 'profile' && session && (
+        <div className="page">
+          <ProfilePage
+            api={profileApi}
+            email={session.user.email}
+            // Keep the session's copy in step, e.g. the name in the navigation bar.
+            onUserChange={(user) => sessionRef.current && signedIn({ ...sessionRef.current, user })}
           />
         </div>
       )}

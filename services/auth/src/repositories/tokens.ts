@@ -78,6 +78,40 @@ export async function verificationTokenExists(db: Db, hash: string): Promise<boo
   return existing !== undefined;
 }
 
+/**
+ * When the user's most recent verification token was issued, or nothing if
+ * they have none. Tokens have no issued-at column, so this is the latest
+ * expiry minus the lifetime it was issued with.
+ */
+export async function lastVerificationTokenIssuedAt(db: Db, userId: string, ttlSeconds: number): Promise<Date | undefined> {
+  const [row] = await queryRows<{ issued_at: Date | null }>(
+    db,
+    `SELECT max(expires_at) - make_interval(secs => $2) AS issued_at
+     FROM auth.email_verification_tokens WHERE user_id = $1`,
+    [userId, ttlSeconds],
+  );
+  return row?.issued_at ?? undefined;
+}
+
+/**
+ * Retires the user's unused verification tokens and stores a new one, in one
+ * statement, so only the newest emailed code works. Returns when it expires.
+ */
+export async function replaceVerificationToken(db: Db, userId: string, hash: string, ttlSeconds: number): Promise<Date> {
+  const [row] = await queryRows<{ expires_at: Date }>(
+    db,
+    `WITH retired AS (
+       UPDATE auth.email_verification_tokens SET used_at = now()
+       WHERE user_id = $2 AND used_at IS NULL
+     )
+     INSERT INTO auth.email_verification_tokens (token, user_id, expires_at)
+     VALUES ($1, $2, now() + make_interval(secs => $3))
+     RETURNING expires_at`,
+    [hash, userId, ttlSeconds],
+  );
+  return row!.expires_at;
+}
+
 // --- Password-reset tokens -------------------------------------------------------
 
 /** Stores a reset token for the user; returns when it expires. */

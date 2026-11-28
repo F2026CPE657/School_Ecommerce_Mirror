@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { loadCategoryTree } from './api.ts';
 import { ProductDialog } from './ProductDialog.tsx';
@@ -18,7 +18,10 @@ import type {
 import { ActiveFilters, activeFilterCount, FilterPanel, matchBrand, matchCategory, SortSelect } from './Filters.tsx';
 import type { FilterState, NamedSearch } from './Filters.tsx';
 
+/** Products per page to start with. */
 export const PAGE_SIZE = 12;
+/** The "per page" choices (the service allows up to 100). */
+export const PAGE_SIZES = [12, 24, 48] as const;
 
 /** What the product cards need from the cart (Storefront builds it from useCart). */
 export interface ShopCart {
@@ -83,6 +86,9 @@ export function App({
   const [named, setNamed] = useState<NamedSearch>();
   const [filters, setFilters] = useState<FilterState>({});
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<number>(PAGE_SIZE);
+  /** The top of the results, scrolled to when the page changes. */
+  const resultsTop = useRef<HTMLElement>(null);
   const [results, setResults] = useState<Results>({ status: 'loading' });
   const [tree, setTree] = useState<CategoryNode[]>();
   const [brands, setBrands] = useState<string[]>([]);
@@ -102,7 +108,7 @@ export function App({
     // Ignore a response that arrives after a newer search has started.
     let current = true;
     setResults({ status: 'loading' });
-    search({ query: query || undefined, ...filters, page, pageSize: PAGE_SIZE }).then(
+    search({ query: query || undefined, ...filters, page, pageSize }).then(
       (data) => current && setResults({ status: 'done', data }),
       (err: unknown) =>
         current && setResults({ status: 'error', message: err instanceof Error ? err.message : String(err) }),
@@ -110,7 +116,18 @@ export function App({
     return () => {
       current = false;
     };
-  }, [search, query, filters, page]);
+  }, [search, query, filters, page, pageSize]);
+
+  function goToPage(n: number) {
+    setPage(n);
+    // Start reading the new page from the top (jsdom has no scrollIntoView).
+    resultsTop.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  }
+
+  function changePageSize(size: number) {
+    setPageSize(size);
+    setPage(1);
+  }
 
   // The category tree, once. If it can't be loaded the page works without it.
   useEffect(() => {
@@ -328,7 +345,7 @@ export function App({
           </aside>
         )}
 
-        <main>
+        <main ref={resultsTop}>
           <div className="results-bar">
             <Summary
               results={results}
@@ -387,7 +404,7 @@ export function App({
                   />
                 ))}
               </ul>
-              <Pager data={results.data} onPage={setPage} />
+              <Pager data={results.data} onPage={goToPage} onPageSize={changePageSize} />
             </>
           )}
         </main>
@@ -487,20 +504,92 @@ function ProductCard({
   );
 }
 
-function Pager({ data, onPage }: { data: PaginatedProducts; onPage: (page: number) => void }) {
-  if (data.totalPages <= 1) return null;
+/**
+ * The page numbers to show: always the first and last, the current one and
+ * its neighbours, with 'gap' where numbers are left out. 1 … 4 5 6 … 10.
+ */
+export function pageNumbers(current: number, total: number): (number | 'gap')[] {
+  const shown = new Set([1, total, current - 1, current, current + 1]);
+  // Don't hide a single number behind a gap: 1 2 3 4 5 rather than 1 … 3 4 5.
+  if (current - 1 === 3) shown.add(2);
+  if (current + 1 === total - 2) shown.add(total - 1);
+  const pages = [...shown].filter((n) => n >= 1 && n <= total).sort((a, b) => a - b);
+  const out: (number | 'gap')[] = [];
+  pages.forEach((n, i) => {
+    if (i > 0 && n - pages[i - 1]! > 1) out.push('gap');
+    out.push(n);
+  });
+  return out;
+}
+
+/**
+ * Below the results: which products these are ("Showing 13–24 of 30"), the
+ * page buttons, and how many to show per page. Hidden while everything fits
+ * on one page of the smallest size.
+ */
+function Pager({
+  data,
+  onPage,
+  onPageSize,
+}: {
+  data: PaginatedProducts;
+  onPage: (page: number) => void;
+  onPageSize: (size: number) => void;
+}) {
+  const { page, pageSize, totalItems, totalPages } = data;
+  if (totalItems <= PAGE_SIZES[0] && totalPages <= 1) return null;
+  const first = (page - 1) * pageSize + 1;
+  const last = Math.min(page * pageSize, totalItems);
   return (
-    <nav className="pager" aria-label="Pages">
-      <button type="button" disabled={data.page <= 1} onClick={() => onPage(data.page - 1)}>
-        Previous
-      </button>
-      <span>
-        Page {data.page} of {data.totalPages}
-      </span>
-      <button type="button" disabled={data.page >= data.totalPages} onClick={() => onPage(data.page + 1)}>
-        Next
-      </button>
-    </nav>
+    <div className="pager-bar">
+      <p className="pager-range">
+        Showing {first}–{last} of {totalItems}
+      </p>
+      {totalPages > 1 && (
+        <nav className="pager" aria-label="Pages">
+          <button type="button" className="pager-step" disabled={page <= 1} onClick={() => onPage(page - 1)}>
+            <span aria-hidden="true">‹ </span>Previous
+          </button>
+          <ol className="pager-numbers">
+            {pageNumbers(page, totalPages).map((n, i) =>
+              n === 'gap' ? (
+                <li key={`gap${i}`} className="pager-gap" aria-hidden="true">
+                  …
+                </li>
+              ) : (
+                <li key={n}>
+                  <button
+                    type="button"
+                    aria-label={`Page ${n}`}
+                    aria-current={n === page ? 'page' : undefined}
+                    onClick={() => n !== page && onPage(n)}
+                  >
+                    {n}
+                  </button>
+                </li>
+              ),
+            )}
+          </ol>
+          <span className="pager-status">
+            Page {page} of {totalPages}
+          </span>
+          <button type="button" className="pager-step" disabled={page >= totalPages} onClick={() => onPage(page + 1)}>
+            Next<span aria-hidden="true"> ›</span>
+          </button>
+        </nav>
+      )}
+      <label className="pager-size">
+        Show
+        <select value={pageSize} onChange={(e) => onPageSize(Number(e.target.value))}>
+          {PAGE_SIZES.map((n) => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+        </select>
+        per page
+      </label>
+    </div>
   );
 }
 

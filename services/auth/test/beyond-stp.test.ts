@@ -282,3 +282,83 @@ describe('[not in STP] unknown routes', () => {
     expect(res.status).toBe(404);
   });
 });
+
+// POST /auth/verify/resend: a new verification email for the signed-in user,
+// so a lost or expired code is not a dead end (FR-1.5, FR-1.6). Beyond Auth
+// ICD v1.2; not an STP v1.1 test case.
+describe('[not in STP] resending the verification email', () => {
+  /** Makes the user's verification tokens look `seconds` older, past the resend cooldown. */
+  async function age(userId: string, seconds: number) {
+    await t.db.query(
+      `UPDATE auth.email_verification_tokens SET expires_at = expires_at - make_interval(secs => $2) WHERE user_id = $1`,
+      [userId, seconds],
+    );
+  }
+
+  it('emails a new code that verifies the account, and retires the old one', async () => {
+    const user = await t.newUser({ verified: false });
+    await age(user.id, 120);
+
+    const res = await t.call('post', '/auth/verify/resend', { token: user.accessToken });
+
+    expect(res.status).toBe(202);
+    expect(res.body.emailVerified).toBe(false);
+    const email = t.lastEmail(user.email, 'EMAIL_VERIFICATION')!;
+    expect(email.data.token).not.toBe(user.verificationToken);
+    expect(email.data.expiresAt).toBe(res.body.expiresAt);
+
+    const old = await t.call('post', '/auth/verify', { body: { token: user.verificationToken } });
+    expect(old.status).toBe(410);
+    expect(old.body.error.code).toBe('ONE_TIME_TOKEN_EXPIRED');
+
+    const fresh = await t.call('post', '/auth/verify', { body: { token: email.data.token } });
+    expect(fresh.status).toBe(200);
+  });
+
+  it('rescues an account whose code expired', async () => {
+    const user = await t.newUser({ verified: false });
+    await age(user.id, 86_400 + 60);
+    const expired = await t.call('post', '/auth/verify', { body: { token: user.verificationToken } });
+    expect(expired.body.error.code).toBe('ONE_TIME_TOKEN_EXPIRED');
+
+    await t.call('post', '/auth/verify/resend', { token: user.accessToken }).expect(202);
+    await t.verify({ verificationToken: t.lastEmail(user.email, 'EMAIL_VERIFICATION')!.data.token });
+
+    const profile = await t.call('get', '/auth/profile', { token: user.accessToken });
+    expect(profile.status).toBe(200);
+    expect(profile.body.emailVerified).toBe(true);
+  });
+
+  it('waits a minute between emails, with Retry-After', async () => {
+    const user = await t.newUser({ verified: false });
+    const before = t.sent.length;
+
+    const res = await t.call('post', '/auth/verify/resend', { token: user.accessToken });
+
+    expect(res.status).toBe(429);
+    expect(res.body.error.code).toBe('RATE_LIMITED');
+    const wait = Number(res.headers['retry-after']);
+    expect(wait).toBeGreaterThan(0);
+    expect(wait).toBeLessThanOrEqual(60);
+    expect(res.body.error.details.retryAfterSeconds).toBe(wait);
+    expect(t.sent.length).toBe(before);
+  });
+
+  it('sends nothing to an already verified account', async () => {
+    const user = await t.newUser();
+    const before = t.sent.length;
+
+    const res = await t.call('post', '/auth/verify/resend', { token: user.accessToken });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ emailVerified: true });
+    expect(t.sent.length).toBe(before);
+  });
+
+  it('requires sign-in', async () => {
+    const res = await t.call('post', '/auth/verify/resend');
+
+    expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe('UNAUTHORIZED');
+  });
+});

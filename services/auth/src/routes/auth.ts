@@ -1,3 +1,4 @@
+import { ApiError } from '@ecommerce/shared';
 import { Router } from 'express';
 import type { Request, RequestHandler, Response } from 'express';
 
@@ -47,6 +48,25 @@ export function createAuthRouter({
   // FR-1.6: verify the email via the time-limited, single-use token.
   auth.post('/verify', async (req: Request, res: Response) => {
     res.json(await accounts.verifyEmail(readOneTimeToken(req.body)));
+  });
+
+  // Beyond ICD v1.2: resend the verification email to the signed-in user.
+  // FR-1.5, FR-1.6: a new time-limited token replaces any unused one, so a lost
+  // or expired code can still be verified. 202 when sent; 200 with
+  // emailVerified true if there is nothing to verify; 429 RATE_LIMITED (with
+  // Retry-After) within a minute of the last email.
+  auth.post('/verify/resend', requireAccessToken, async (_req: Request, res: Response) => {
+    const result = await accounts.resendVerification(authClaims(res).sub);
+    if (result.status === 'already-verified') {
+      res.json({ emailVerified: true });
+    } else if (result.status === 'cooldown') {
+      res.set('Retry-After', String(result.retryAfterSeconds));
+      throw new ApiError('RATE_LIMITED', 'A verification email was sent recently. Try again shortly.', {
+        retryAfterSeconds: result.retryAfterSeconds,
+      });
+    } else {
+      res.status(202).json({ emailVerified: false, expiresAt: result.expiresAt.toISOString() });
+    }
   });
 
   // AUTH-EXT-03 authenticate (login)

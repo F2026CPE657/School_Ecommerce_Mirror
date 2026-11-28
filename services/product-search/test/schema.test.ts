@@ -60,6 +60,28 @@ describe('search schema (PS ICD §4.2)', () => {
 
   it('loads the sample catalog (migration 002)', async () => {
     const { rows } = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM products WHERE sku LIKE 'PRD-%'`);
-    expect(rows[0]!.n).toBe(11);
+    expect(rows[0]!.n).toBeGreaterThanOrEqual(11);
+  });
+
+  it('adds the chocolates, drinks, and snacks (migrations 003, 004)', async () => {
+    const { rows } = await db.query<{ category: string; n: number }>(
+      `SELECT c.name AS category, count(p.id)::int AS n
+       FROM categories c LEFT JOIN products p ON p.category_id = c.id
+       WHERE c.name IN ('Snacks', 'Chocolate', 'Beverages', 'Drinks')
+       GROUP BY c.name ORDER BY c.name`,
+    );
+    expect(rows).toEqual([
+      { category: 'Beverages', n: 0 },
+      { category: 'Chocolate', n: 4 },
+      { category: 'Drinks', n: 5 },
+      { category: 'Snacks', n: 1 },
+    ]);
+    const total = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM products WHERE sku LIKE 'PRD-%'`);
+    expect(total.rows[0]!.n).toBe(21);
+    // 004 links a photo to all of them except Classic Cola.
+    const photos = await db.query<{ n: number }>(
+      `SELECT count(DISTINCT product_id)::int AS n FROM product_images WHERE product_id::text > '00000000-0000-4000-b000-000000000011'`,
+    );
+    expect(photos.rows[0]!.n).toBe(9);
   });
 });
