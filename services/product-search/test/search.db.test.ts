@@ -31,6 +31,15 @@ let db: PGlite;
 
 beforeAll(async () => {
   db = await createMigratedPGlite([{ schema: SCHEMA, dir: MIGRATIONS_DIR }]);
+  // These tests describe migration 002's sample catalog (11 products, 7
+  // categories). Later migrations (003_more_products, ...) add to the catalog;
+  // their rows are removed here so the expectations below stay fixed. They
+  // continue 002's numbering, so anything past PRD-0011 / category 7 is theirs.
+  await db.exec(`
+    DELETE FROM products WHERE sku > 'PRD-0011';
+    DELETE FROM categories WHERE id > '00000000-0000-4000-a000-000000000007' AND parent_category_id IS NOT NULL;
+    DELETE FROM categories WHERE id > '00000000-0000-4000-a000-000000000007';
+  `);
   // The deployed database's fuzziness (.devcontainer/initdb.sql).
   await db.exec('SET pg_trgm.word_similarity_threshold = 0.5');
 }, 60_000);
