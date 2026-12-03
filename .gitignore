@@ -12,6 +12,9 @@ coverage/
 test-results/
 playwright-report/
 
+# FQT driver run results (fqt/README.md)
+fqt/results/
+
 # Local environment overrides
 .env
 ./claude/settings.local.json

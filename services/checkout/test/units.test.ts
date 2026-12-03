@@ -135,6 +135,68 @@ describe('Payment Integration Adapter stub (ICD §5.6.1)', () => {
     expect(await gateway.voidAuthorization({ checkoutAttemptKey: 'k', gatewayReference: null })).toBe(true);
   });
 
+  // STP TC-CHK-013 (FR-4.8): Verify that an authorization approved by the
+  // gateway whose response is lost is voided. (partial: the stub's
+  // lost_response mode approves, then fails as a timeout)
+  it('lost_response: approves, then fails as a timeout', async () => {
+    const gateway = createStubPaymentGateway();
+
+    await expect(
+      gateway.authorize({ checkoutAttemptKey: 'k', amount: '1.00', currency: 'USD', paymentToken: 'tok_lost_response' }),
+    ).rejects.toBeInstanceOf(PaymentGatewayTimeoutError);
+    expect(gateway.authorizations).toHaveLength(1);
+  });
+
+  // STP TC-CHK-013, TC-CHK-022 (FR-4.8): Verify a failed void is reported.
+  // (partial: the stub's void_fails_once mode, by attempt key and by gateway
+  // reference)
+  it('void_fails_once: the first void fails as unavailable, later ones succeed', async () => {
+    const gateway = createStubPaymentGateway();
+    const { gatewayReference } = await gateway.authorize({
+      checkoutAttemptKey: 'k1',
+      amount: '1.00',
+      currency: 'USD',
+      paymentToken: 'tok_visa_void_fails_once',
+    });
+    await gateway.authorize({ checkoutAttemptKey: 'k2', amount: '1.00', currency: 'USD', paymentToken: 'tok_void_fails_once' });
+
+    await expect(gateway.voidAuthorization({ orderId: 'o1', gatewayReference })).rejects.toBeInstanceOf(
+      PaymentGatewayUnavailableError,
+    );
+    expect(await gateway.voidAuthorization({ orderId: 'o1', gatewayReference })).toBe(true);
+    await expect(gateway.voidAuthorization({ checkoutAttemptKey: 'k2', gatewayReference: null })).rejects.toBeInstanceOf(
+      PaymentGatewayUnavailableError,
+    );
+    expect(await gateway.voidAuthorization({ checkoutAttemptKey: 'k2', gatewayReference: null })).toBe(true);
+  });
+
+  // STP TC-PERF-004: Verify a slow gateway response doesn't hold up other
+  // checkouts. (partial: the stub's delay_<n>s mode waits, then answers, and
+  // gives up when the caller aborts)
+  it('delay_<n>s: answers after the delay, or times out when aborted', async () => {
+    vi.useFakeTimers();
+    try {
+      const gateway = createStubPaymentGateway();
+      const request = { checkoutAttemptKey: 'k', amount: '1.00', currency: 'USD', paymentToken: 'tok_visa_delay_8s' };
+
+      const slow = gateway.authorize(request);
+      await vi.advanceTimersByTimeAsync(7_999);
+      let settled = false;
+      void slow.then(() => (settled = true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await slow).toMatchObject({ approved: true });
+
+      const controller = new AbortController();
+      const aborted = gateway.authorize(request, controller.signal);
+      controller.abort();
+      await expect(aborted).rejects.toBeInstanceOf(PaymentGatewayTimeoutError);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // §5.6.1: the checkout attempt key is SHA-256(sessionId + Idempotency-Key).
   // Not an STP v1.1 test case.
   it('derives the checkout attempt key from the session id and the Idempotency-Key', () => {
