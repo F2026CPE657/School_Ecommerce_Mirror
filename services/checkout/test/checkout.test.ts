@@ -90,6 +90,7 @@ describe('POST /checkout/address (CHK-EXT-01)', () => {
     ['malformed US postal code', { ...ADDRESS, postalCode: 'ABCDE' }, 'address.postalCode'],
     ['country missing', { ...ADDRESS, country: '' }, 'address.country'],
     ['country not ISO alpha-2', { ...ADDRESS, country: 'USA' }, 'address.country'],
+    ['country not an assigned ISO code', { ...ADDRESS, country: 'XX' }, 'address.country'],
     ['line1 too long', { ...ADDRESS, line1: 'x'.repeat(201) }, 'address.line1'],
     ['an unknown field', { ...ADDRESS, county: 'Sangamon' }, 'address.county'],
   ])('rejects an address with %s with 400 (FR-4.3; TC-CHK-005)', async (_what, address, field) => {

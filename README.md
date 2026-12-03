@@ -191,3 +191,6 @@ Run `k8s/up-ghcr.sh` from root of repo. Have your GitHub username and (classic) 
 npm run integrate:keep                             # backend in Docker, keeping your data; wait for "Dev deployment is up"
                                                    # (npm run integrate instead for a fresh database: deletes accounts, carts and orders)
 GATEWAY_URL=http://gateway:3000 npm run dev:web    # the page; leave this terminal open
+
+# Formal Qualification Test (FQT) Driver
+`fqt/` holds the automated FQT: one script per portion of the FQT plan (A to H), run against the kind deployment from `bash k8s/up.sh`. From Git Bash or a terminal on your laptop, `npm run fqt` runs it all, about 12 minutes, with one PASS/FAIL line per check and evidence in `fqt/results/<run>/`. See [fqt/README.md](fqt/README.md).

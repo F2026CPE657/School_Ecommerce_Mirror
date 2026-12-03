@@ -70,9 +70,15 @@ The **stub payment gateway** picks its answer from the payment token's text (fro
 | `unavailable` | `502 PAYMENT_GATEWAY_UNAVAILABLE` | `502` |
 | `decline_insufficient_funds` / `decline_expired` / `decline_do_not_honor` / `decline` | OK | `402 PAYMENT_DECLINED`, category `INSUFFICIENT_FUNDS` / `CARD_EXPIRED` / `DO_NOT_HONOR` / `OTHER` |
 | `timeout` | OK | `504 PAYMENT_GATEWAY_TIMEOUT` after `PAYMENT_GATEWAY_TIMEOUT_MS`; the attempt is voided |
+| `lost_response` | OK | approved at the gateway, but the answer is lost: `504 PAYMENT_GATEWAY_TIMEOUT` at once; the attempt is voided |
 | `mastercard` | OK, Mastercard ending 5454 | authorized |
 | `wallet` | OK, no brand or last4 (`null`) | authorized |
 | anything else (e.g. `tok_visa`) | OK, Visa ending 4242 | authorized |
+
+Two test-only markers combine with any token above (used by the FQT driver, `fqt/`):
+
+- `delay_<n>s` (e.g. `tok_visa_delay_8s`): authorize waits n seconds before answering, like a slow gateway. Past `PAYMENT_GATEWAY_TIMEOUT_MS` it times out as usual.
+- `void_fails_once` (e.g. `tok_visa_void_fails_once`): the first void of that authorization fails with `502` (a cancellation through CHK-INT-01 answers `502 PAYMENT_GATEWAY_UNAVAILABLE` and changes nothing; a void after a failed placement is only logged). The next void is accepted, as if the gateway came back.
 
 ## Configuration
 | Variable | Default | |

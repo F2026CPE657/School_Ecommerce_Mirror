@@ -131,16 +131,27 @@ export interface StubPaymentGatewayLog {
  * | `decline_do_not_honor`      | valid                  | declined, DO_NOT_HONOR (402)         |
  * | `decline` (other)           | valid                  | declined, OTHER (402)                |
  * | `timeout`                   | valid                  | never answers -> 504 (TC-INT-002)    |
+ * | `lost_response`             | valid                  | approved, but the answer is lost -> 504 (TC-CHK-013) |
  * | anything else               | valid                  | approved (TC-INT-001)                |
+ *
+ * Two more markers combine with any of the above (FQT plan, test-only modes):
+ *
+ * - `delay_<n>s` (e.g. `tok_visa_delay_8s`): authorize waits n seconds before
+ *   answering, like a slow gateway (TC-PERF-004).
+ * - `void_fails_once`: the first void of this authorization, by its checkout
+ *   attempt key or gateway reference, fails as unavailable (502); later voids
+ *   are accepted, as when the gateway comes back (TC-CHK-013, TC-CHK-022).
  *
  * Tokens containing `mastercard` describe as a Mastercard ending 5454,
  * tokens containing `wallet` as a digital wallet with no brand or last4, and
- * all others as a Visa ending 4242. Every void is accepted (returns true).
+ * all others as a Visa ending 4242. Every other void is accepted (returns true).
  */
 export function createStubPaymentGateway(): PaymentGateway & StubPaymentGatewayLog {
   const described: string[] = [];
   const authorizations: AuthorizationRequest[] = [];
   const voids: VoidRequest[] = [];
+  // Authorizations made with `void_fails_once` whose first void hasn't happened yet.
+  const failingVoids: { checkoutAttemptKey: string; gatewayReference: string }[] = [];
   return {
     described,
     authorizations,
@@ -156,6 +167,21 @@ export function createStubPaymentGateway(): PaymentGateway & StubPaymentGatewayL
     async authorize(request, signal) {
       authorizations.push(request);
       const { paymentToken } = request;
+      const delay = /delay_(\d+)s/.exec(paymentToken);
+      if (delay) {
+        // Wait, unless the caller's timeout aborts us first.
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, Number(delay[1]) * 1000);
+          signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              reject(new PaymentGatewayTimeoutError());
+            },
+            { once: true },
+          );
+        });
+      }
       if (paymentToken.includes('invalid')) throw new PaymentTokenInvalidError();
       if (paymentToken.includes('unavailable')) throw new PaymentGatewayUnavailableError();
       const decline = (declineCategory: DeclineCategory): AuthorizationResult => ({
@@ -174,14 +200,25 @@ export function createStubPaymentGateway(): PaymentGateway & StubPaymentGatewayL
           signal.addEventListener('abort', () => reject(new PaymentGatewayTimeoutError()), { once: true });
         });
       }
-      return {
-        approved: true,
-        gatewayReference: `gw_stub_${randomUUID().replaceAll('-', '').slice(0, 16)}`,
-        declineCategory: null,
-      };
+      const gatewayReference = `gw_stub_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
+      if (paymentToken.includes('void_fails_once')) {
+        failingVoids.push({ checkoutAttemptKey: request.checkoutAttemptKey, gatewayReference });
+      }
+      // Approved at the gateway, but the caller never hears back.
+      if (paymentToken.includes('lost_response')) throw new PaymentGatewayTimeoutError();
+      return { approved: true, gatewayReference, declineCategory: null };
     },
     async voidAuthorization(request) {
       voids.push(request);
+      const failing = failingVoids.findIndex(
+        (f) =>
+          ('checkoutAttemptKey' in request && f.checkoutAttemptKey === request.checkoutAttemptKey) ||
+          (request.gatewayReference !== null && f.gatewayReference === request.gatewayReference),
+      );
+      if (failing !== -1) {
+        failingVoids.splice(failing, 1);
+        throw new PaymentGatewayUnavailableError();
+      }
       return true;
     },
   };

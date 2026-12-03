@@ -25,6 +25,7 @@ export type {
   ForwardedCredentials,
 } from './auth.ts';
 export { requireEnv, requirePemEnv, unescapePem } from './config.ts';
+export { ISO_3166_1_ALPHA_2, isCountryCode } from './countries.ts';
 export { createPool, withTransaction } from './db.ts';
 export type { Db, DbClient, PoolOptions, TransactionalDb } from './db.ts';
 export {

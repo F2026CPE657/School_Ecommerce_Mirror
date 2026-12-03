@@ -1,3 +1,5 @@
+import { isCountryCode } from '@ecommerce/shared';
+
 import type { PaymentMethodCode } from './config.ts';
 import { forbidden, validationError } from './errors.ts';
 
@@ -96,7 +98,9 @@ export function parseAddressInput(value: unknown): Address {
   const city = requiredText(obj.city, 'address.city', 100);
   const region = requiredText(obj.region, 'address.region', 100);
   const country = requiredText(obj.country, 'address.country', 2);
-  if (!/^[A-Z]{2}$/.test(country)) {
+  // Upper-case per §5.1 CountryCode, and on the same ISO 3166-1 list the Auth
+  // Service checks saved addresses against.
+  if (!/^[A-Z]{2}$/.test(country) || !isCountryCode(country)) {
     throw validationError('address.country must be an ISO 3166-1 alpha-2 code, e.g. "US".', 'address.country');
   }
   const postalCode = requiredText(obj.postalCode, 'address.postalCode', 20);
