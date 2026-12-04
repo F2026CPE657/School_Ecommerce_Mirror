@@ -18,11 +18,9 @@ import { psql, psqlValue, scale, secret, waitForGateway } from '../lib/kube.ts';
 import { latestAuthEmail, waitForOrderEmails } from '../lib/mail.ts';
 import { applyRunSettings } from '../lib/settings.ts';
 
-// Portion H: Performance and Reliability (FQT plan §12). Nominal load and
-// response-time targets, behavior when a dependency is down, the payment
-// circuit breaker, contract checks, and availability evidence. Run after a
-// database reset (FQT plan §3.5): bash k8s/reset-db.sh.
-//
+// Portion H: Performance and Reliability (FQT plan Appendix A). Nominal load
+// and response-time targets, behavior when a dependency is down, the payment
+// circuit breaker, contract checks, and availability evidence.
 // Nominal load is FQT_LOAD_USERS virtual users (default 10), each sending its
 // next request as soon as the last one answers, for FQT_LOAD_SECONDS
 // (default 20) per step. Times are measured by the driver on the test
@@ -375,7 +373,7 @@ describe('Portion H: Performance and Reliability', () => {
       const search = await api('GET', '/products?query=banana');
       const add = await addToCart(dbCustomer, loadProduct, 1);
       // Kubernetes takes unready pods out of their Service, so the Gateway may
-      // answer 502 where the service itself would answer 503 (FQT plan §15.1).
+      // answer 502 where the service itself would answer 503.
       note(`H-14 observed: search ${search.status} ${search.body?.error?.code}, add to cart ${add.status} ${add.body?.error?.code}`);
       for (const res of [search, add]) {
         expect(res.status).toBeGreaterThanOrEqual(500);

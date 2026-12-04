@@ -4,8 +4,8 @@ import { emailedToken } from './mail.ts';
 import { state, update } from './state.ts';
 import type { CustomerRecord } from './state.ts';
 
-// The simulated customers (FQT plan §2.4). Portion B creates C-01 to C-05
-// step by step; other portions call customer() to get one, which creates and
+// The simulated customers (fqt/README.md). Portion B creates C-01 to C-05 step
+// by step; other portions call customer() to get one, which creates and
 // verifies it if this run hasn't yet (so a portion can run on its own).
 
 /** A password every customer can use: meets FR-1.4, and contains no email or display name. */

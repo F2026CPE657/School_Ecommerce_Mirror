@@ -8,8 +8,8 @@ import { record } from './evidence.ts';
 import { internalKey, serviceUrl } from './kube.ts';
 
 // HTTP for the FQT driver: client-facing calls through the Gateway (FQT plan
-// §2.1), internal calls straight to a service, and the checks every step makes
-// on status codes and the ICD error envelope. Every call is recorded as
+// Section 1.2), internal calls straight to a service, and the checks every step
+// makes on status codes and the ICD error envelope. Every call is recorded as
 // evidence.
 
 export interface ApiResponse<T = any> {
@@ -33,10 +33,10 @@ export interface CallOptions {
   as?: Caller | null;
   headers?: Record<string, string>;
   /**
-   * The client IP Auth sees (X-Forwarded-For; FQT plan §15.1). By default each
-   * call gets its own random test address, so failed logins from different
-   * steps never add up to a per-IP lockout. Pass a fixed address to make them
-   * add up on purpose.
+   * The client IP Auth sees (X-Forwarded-For; fqt/README.md, "How Some Steps
+   * Work"). By default each call gets its own random test address, so failed
+   * logins from different steps never add up to a per-IP lockout. Pass a fixed
+   * address to make them add up on purpose.
    */
   clientIp?: string;
   timeoutMs?: number;

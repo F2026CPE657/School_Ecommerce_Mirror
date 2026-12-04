@@ -5,7 +5,7 @@ import { expect } from 'vitest';
 
 import { resultsDir } from './config.ts';
 
-// The test log's evidence (FQT plan §13.4): every request and response,
+// The test log's evidence (FQT plan Section 9.3): every request and response,
 // configuration change, and database or log check, tagged with the step that
 // made it. Written to fqt/results/<run>/evidence.jsonl, one JSON object per
 // line, so the terminal output can stay one line per step.

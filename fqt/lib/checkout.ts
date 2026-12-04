@@ -6,8 +6,8 @@ import { lit } from './catalog.ts';
 import { psql } from './kube.ts';
 
 // The checkout steps (CHK-EXT-01 to 05) as one call or one at a time, the
-// payment tokens the release stub understands (FQT plan §2.4), and the
-// test-only failure triggers (FQT plan §15.1).
+// payment tokens the release stub understands (services/checkout/README.md),
+// and the test-only failure triggers (fqt/README.md, "How Some Steps Work").
 
 export const ADDRESS = {
   line1: '12 Orchard Lane',
@@ -102,7 +102,7 @@ export async function checkout(caller: Caller, o: CheckoutOptions = {}): Promise
 
 /**
  * Installs a test-only trigger that makes one write in the order transaction
- * fail (FQT plan §15.1; E-37, G-28 to G-31), runs `work`, and always drops it.
+ * fail (fqt/README.md; E-37, G-28 to G-31), runs `work`, and always drops it.
  * `table` is schema-qualified; `event` is INSERT, UPDATE, or DELETE.
  */
 export async function withFailingWrite<T>(table: string, event: 'INSERT' | 'UPDATE' | 'DELETE', work: () => Promise<T>): Promise<T> {

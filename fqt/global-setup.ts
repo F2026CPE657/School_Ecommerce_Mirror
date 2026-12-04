@@ -8,9 +8,10 @@ import { closeForwards } from './lib/kube.ts';
 import { applyRunSettings, restoreDefaults, statementLogging } from './lib/settings.ts';
 
 // Runs once before and after the whole run: checks the kind deployment is up,
-// records what is being tested, applies the run-wide settings (FQT plan
-// §2.3), and puts the defaults back at the end. FQT_KEEP_SETTINGS=1 leaves
-// the run-wide settings on, e.g. while rehearsing, so the next run starts fast.
+// records what is being tested, applies the run-wide settings (fqt/README.md,
+// "Settings the run changes"), and puts the defaults back at the end.
+// FQT_KEEP_SETTINGS=1 leaves the run-wide settings on, e.g. while rehearsing,
+// so the next run starts fast.
 
 export default async function setup(): Promise<() => Promise<void>> {
   try {

@@ -1,7 +1,8 @@
 import { DEFAULT_SETTINGS, RUN_SETTINGS } from './config.ts';
 import { psql, setEnv } from './kube.ts';
 
-// The run-wide settings and statement logging (FQT plan §2.3).
+// The run-wide settings and statement logging (fqt/README.md, "Settings the run
+// changes").
 
 /** Auth logs one-time tokens; the Gateway doesn't throttle the driver. Restarts only what changes. */
 export function applyRunSettings(): void {

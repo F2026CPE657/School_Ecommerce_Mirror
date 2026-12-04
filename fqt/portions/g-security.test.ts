@@ -16,18 +16,18 @@ import { orderEmails } from '../lib/mail.ts';
 import { restoreDefaults, statementLogging } from '../lib/settings.ts';
 import { state, update } from '../lib/state.ts';
 
-// Portion G: Security and Data Integrity (FQT plan §11). Customers can't
+// Portion G: Security and Data Integrity (FQT plan Appendix A). Customers can't
 // reach each other's data; tokens, internal routes, passwords, and card data
 // are protected; the database keeps its integrity rules. Runs with Auth's
 // production setting (one-time tokens hidden). The Gateway's rate limit goes
-// back to its default only for G-24, which runs last: at 100 requests a
-// minute the other steps here would be throttled.
+// back to its default only for G-24, which runs last: at 100 requests a minute
+// the other steps here would be throttled.
 
 const REPO = join(FQT_DIR, '..');
 const NO_SUCH_ID = '00000000-0000-4000-8000-000000000000';
 const SERVICE_LOGS = ['gateway', 'auth', 'product-search', 'cart', 'checkout'];
 
-/** Passwords portion B used (b-accounts.test.ts) and the GUI test cards (FQT plan §2.4). */
+/** Passwords portion B used (b-accounts.test.ts) and the GUI test cards (FQT plan Appendix B). */
 const B_PASSWORDS = [PASSWORD, 'Fq1!wxyz', 'Fqt!Reset2026'];
 const CARD_NUMBERS = ['4242424242424242', '5454545454545454', '4000000000009995', '4000000000000069', '4000000000000002', '4000000000000119'];
 
@@ -398,7 +398,7 @@ describe('Portion G: Security and Data Integrity', () => {
     expect(psqlValue("SELECT to_regclass('auth.users') IS NOT NULL;")).toBe('t');
   });
 
-  it('G-20 script payloads in the same fields → stored and returned as plain JSON text — GUI: tester checks nothing executes', async () => {
+  it('G-20 script payloads in the same fields → stored and returned as plain JSON text (the browser side is J7.3)', async () => {
     const profile = await api('PUT', '/auth/profile', { as: c3, body: { displayName: SCRIPT } });
     expectStatus(profile, 200);
     expect(profile.headers.get('content-type')).toMatch(/^application\/json/);
@@ -465,7 +465,7 @@ describe('Portion G: Security and Data Integrity', () => {
     }
   });
 
-  it('G-26 an internal error in Auth, Cart, and Checkout → 500 INTERNAL_ERROR, generic message, no database text — GUI: tester checks the screen', async () => {
+  it('G-26 an internal error in Auth, Cart, and Checkout → 500 INTERNAL_ERROR, generic message, no database text', async () => {
     const checks: { table: string; event: 'INSERT' | 'UPDATE' | 'DELETE'; call: () => Promise<ApiResponse> }[] = [
       {
         table: 'auth.addresses',
@@ -715,7 +715,7 @@ describe('Portion G: Security and Data Integrity', () => {
   });
 
   // ------------------------------------------------------------ rate limit (last: it throttles this source)
-  it('G-24 public requests faster than the default rate (100/min) → 429 RATE_LIMITED with Retry-After — GUI: tester sees a slow-down message', async () => {
+  it('G-24 public requests faster than the default rate (100/min) → 429 RATE_LIMITED with Retry-After', async () => {
     restoreDefaults();
     const res = await Promise.all(Array.from({ length: 130 }, () => api('GET', '/products/featured')));
     const limited = res.filter((r) => r.status === 429);

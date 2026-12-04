@@ -82,7 +82,7 @@ Portion A: Installation and Startup
         ↳ database password found in commits: expected '2060dabc…' to be ''
   ...
 Summary
-  264 passed   1 failed
+  265 passed   1 failed
 ```
 
 - Each line is one step: the step ID from the plan, what the driver did, `→`, and the expected result.
