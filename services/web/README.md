@@ -4,17 +4,8 @@ The pages customers use, built with React and Vite. Package `@ecommerce/web`.
 The page talks only to the API gateway, on its own origin under `/api` (e.g. `GET /api/products`); it never calls a service directly. The gateway serves both: `/api/...` goes to the services (with the `/api` prefix removed), and every other `GET` (`/`, `/assets/...`) comes from this service. The browser sees one origin, so there's no CORS to deal with. Page requests don't count against the gateway's per-IP rate limit; API calls do.
 
 ## Status
-<<<<<<< HEAD
 - **Site frame** (`src/Storefront.tsx`): a sticky navigation bar (logo back to the shop, Shop, My orders when signed in, the account controls, and the cart with its item count) and a footer.
 - **Product search** (`src/App.tsx`, `src/Filters.tsx`; FR-2.1, FR-2.3, FR-2.4, FR-2.10; ICD PCAT-EXT-01, PCAT-EXT-03): search box, results grid, paging, sort order (always shown), and filters that appear after a search -- category (including its subcategories), price range (quick ranges or typed bounds), and brand, with a "Reset filters" button. Searching for a category's name ("cheese", "dairy", "fruit"; any case, singular or plural) shows that category, and searching for a brand's name ("oatly", "city bakery") shows that brand, because the service only matches product names and descriptions; a link offers the plain text search instead. Filtering and sorting are done by the Product Search Service, so paging stays correct. The brand list is collected from the first 100 products, since the API has no brands endpoint.
-- Not yet in the integration deployment, Kubernetes, or the image workflow. The root `Dockerfile` has no build step, which this service needs (`vite build`).
-
-## Layout
-- `index.html`, `src/main.tsx` -- the page's entry point.
-- `src/App.tsx`, `src/styles.css` -- the search page.
-- `src/api.ts` -- product and category calls (`searchProducts`, `listCategories`), plus an in-memory sample catalog with the same filters (`stubSearchProducts`, `stubListCategories`) for tests.
-- `src/app.ts`, `src/server.ts` -- a small Express server for the *built* site: serves `dist/` plus `GET /health` and `GET /ready` (always ready; there's no database). Default port **3005**.
-=======
 - **Product search** (`src/App.tsx`, FR-2.1, ICD PCAT-EXT-01): search box, results grid, paging. Calls the Product Search Service (`searchProducts` in `src/api.ts`).
 - **Sign in / create account** (`src/AuthPages.tsx`): the Auth Service.
 - **Cart** (`src/CartPage.tsx`, `src/useCart.ts`): the Cart Service, as a guest (the `X-Cart-Session-Token` is kept in `localStorage`) or signed in.
@@ -30,7 +21,7 @@ The page talks only to the API gateway, on its own origin under `/api` (e.g. `GE
 - `src/client.ts` -- what every shopper call has in common: the access token, the guest cart token, one refresh on an expired token.
 - `src/api.ts`, `src/auth-api.ts`, `src/cart-api.ts`, `src/checkout-api.ts` -- calls to the gateway, one file per service. `src/api.ts` also has `stubSearchProducts`, a server-free stand-in for search used by the tests.
 - `src/app.ts`, `src/server.ts` -- a small Express server for the *built* site: serves `dist/` plus `GET /health` and `GET /ready` (always ready; there's no database). Default port **3005**; the gateway finds it at `WEB_URL`.
->>>>>>> origin/main
+
 - `test/` -- Vitest tests. Component tests (`*.test.tsx`) run in jsdom; the rest in Node.
 - `tsconfig.json` -- this workspace needs browser types and JSX, so it has its own; the root `npm run typecheck` runs it too.
 

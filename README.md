@@ -116,12 +116,8 @@ The `web` image is the exception: a build stage runs `vite build` to bundle the 
 # Integration: the Local Dev Deployment
 Unit tests and single-service work happen in the dev container (`npm test`, `npm run dev -w @ecommerce/<name>`). To test services together, run every service in its own container, built from the same `Dockerfile` that CI and Kubernetes use:
 
-<<<<<<< HEAD
-- `npm run integrate` -- starts the dev deployment: checks `.devcontainer/.env` has the database credentials and keys (run `npm run keys:generate` first), makes sure postgres is up, recreates the `integrationdb` database from `initdb.sql` and the services' migrations, builds and starts all five service containers, waits until they're healthy, and prints each one's `/health` and `/ready`. Safe to re-run after code changes: it rebuilds what changed and resets `integrationdb`.
-- `npm run integrate:keep` -- the same, but **keeps** `integrationdb` and its data (accounts, carts, orders): it's created only if missing, and only new migrations are applied. Use it for everyday work; use `npm run integrate` for a clean start (e.g. before `npm run test:integration`, or after editing a migration that already ran).
-=======
 - `npm run integrate` -- starts the dev deployment: checks `.devcontainer/.env` has the database credentials and keys (run `npm run keys:generate` first), makes sure postgres is up, recreates the `integrationdb` database from `initdb.sql` and the services' migrations, builds and starts all six service containers (the five backend services and the web storefront), waits until they're healthy, and prints each one's `/health` and `/ready`. Safe to re-run after code changes: it rebuilds what changed and resets `integrationdb`.
->>>>>>> origin/main
+- `npm run integrate:keep` -- the same, but **keeps** `integrationdb` and its data (accounts, carts, orders): it's created only if missing, and only new migrations are applied. Use it for everyday work; use `npm run integrate` for a clean start (e.g. before `npm run test:integration`, or after editing a migration that already ran).
 - `npm run integrate:status` -- shows the containers and each service's `/health` and `/ready`.
 - `npm run integrate:logs` -- follows all services' logs; `npm run integrate:logs -- auth cart` for specific ones.
 - `npm run integrate:down` -- stops and removes the six containers. Postgres, the dev container, and `integrationdb` (for inspecting after a run) are left alone.
