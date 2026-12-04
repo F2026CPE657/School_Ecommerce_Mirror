@@ -1,10 +1,10 @@
 import { logs } from './kube.ts';
 
-// The release's email stubs log what they would send (FQT plan §2.2, "Service
-// logs"): Auth logs "auth: notification: {json}" (EMAIL_VERIFICATION,
+// The release's email stubs log what they would send (fqt/README.md, "How Some
+// Steps Work"): Auth logs "auth: notification: {json}" (EMAIL_VERIFICATION,
 // PASSWORD_RESET; the token is shown only while Auth runs with
-// NODE_ENV=development), and Checkout logs
-// "[email] <TEMPLATE> for order <id> -> <to> (<total> <currency>)".
+// NODE_ENV=development), and Checkout logs "[email] <TEMPLATE> for order <id>
+// -> <to> (<total> <currency>)".
 
 export interface AuthEmail {
   at: string;

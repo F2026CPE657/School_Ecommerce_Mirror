@@ -11,8 +11,8 @@ import { logs, psql } from '../lib/kube.ts';
 import { waitForOrderEmails } from '../lib/mail.ts';
 import { state, update } from '../lib/state.ts';
 
-// Portion F: Orders Are Tracked and Cancelled (FQT plan §10). Customers see
-// their order history, details, and status; support staff (S-01, the driver
+// Portion F: Orders Are Tracked and Cancelled (FQT plan Appendix A). Customers
+// see their order history, details, and status; support staff (S-01, the driver
 // calling CHK-INT-01 with X-Internal-Key) move orders through their lifecycle
 // and cancel them, with the payment voided, inventory restored, and the
 // customer emailed. Uses the orders portion E placed; any that are missing

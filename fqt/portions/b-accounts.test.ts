@@ -8,10 +8,10 @@ import { psqlValue, setEnv } from '../lib/kube.ts';
 import { authEmails, emailedToken, latestAuthEmail } from '../lib/mail.ts';
 import { state, update } from '../lib/state.ts';
 
-// Portion B: Customers Create Accounts (FQT plan §6). C-01 to C-05 register,
-// verify, log in, recover passwords, and manage profiles and addresses.
-// For GUI steps the driver checks the server half (what the GUI's request
-// gets back); the tester checks the screen.
+// Portion B: Customers Create Accounts (FQT plan Appendix A). C-01 to C-05
+// register, verify, log in, recover passwords, and manage profiles and
+// addresses. For GUI steps the driver checks the server half (what the GUI's
+// request gets back); the tester checks the screen.
 
 const email = (label: string) => emailFor(label);
 const C02_PASSWORD = 'Fq1!wxyz'; // exactly 8 characters (B-10)
@@ -386,9 +386,10 @@ describe('Portion B: Customers Create Accounts', () => {
     expectError(await api('POST', '/auth/logout', { as: c3, body: { refreshToken: c2.refreshToken } }), 401, 'TOKEN_INVALID');
   });
 
-  // ------------------------------------------------------------ lifetimes and lockout
-  // These need short lifetimes, so Auth restarts once with all of them
-  // shortened (FQT plan §2.3) and once more to restore the defaults.
+  // ------------------------------------------------------------ lifetimes and
+  // lockout These need short lifetimes, so Auth restarts once with all of them
+  // shortened (fqt/README.md, "Settings the run changes") and once more to
+  // restore the defaults.
   describe('with short token lifetimes and lockout (Auth restarted once)', () => {
     const SHORT = {
       ACCESS_TOKEN_TTL_SECONDS: '5',

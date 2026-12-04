@@ -1,7 +1,8 @@
 // npm run fqt:prepare / npm run fqt:restore: turns the FQT run-wide settings
-// (FQT plan §2.3) on ahead of time, e.g. before the FQT session, or puts the
-// deployed defaults back and removes any test products the automated checks
-// left behind. Each restarts only the services whose settings change.
+// (fqt/README.md; FQT plan Sections 4.4 and 6.3) on ahead of time, e.g. before
+// the FQT session, or puts the deployed defaults back and removes any test
+// products the automated checks left behind. Each restarts only the services
+// whose settings change.
 
 import { removeTestProducts } from './lib/catalog.ts';
 import { applyRunSettings, restoreDefaults, statementLogging } from './lib/settings.ts';

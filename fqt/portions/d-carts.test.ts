@@ -10,10 +10,10 @@ import type { ApiResponse, Caller } from '../lib/http.ts';
 import { currentEnv, psqlValue, scale, setEnv } from '../lib/kube.ts';
 import { state, update } from '../lib/state.ts';
 
-// Portion D: Customers Fill Carts (FQT plan §8). Guests and customers build
-// and change carts (CART-EXT-01 to 04); registered carts follow the customer;
-// a guest cart merges into the customer's at login. For GUI steps the driver
-// checks the server half; the tester checks the screen.
+// Portion D: Customers Fill Carts (FQT plan Appendix A). Guests and customers
+// build and change carts (CART-EXT-01 to 04); registered carts follow the
+// customer; a guest cart merges into the customer's at login. For GUI steps the
+// driver checks the server half; the tester checks the screen.
 
 interface Line {
   id: string;
@@ -99,7 +99,7 @@ describe('Portion D: Customers Fill Carts', () => {
   let pricey: string;
 
   beforeAll(async () => {
-    // Controlled products (FQT plan §2.4), put back to their starting values.
+    // Controlled products (lib/catalog.ts), put back to their starting values.
     low = namedProduct('P-LOW', { price: '3.00', inventory: 1 }, { reset: true });
     namedProduct('P-RACE', { price: '2.00', inventory: 2 }, { reset: true });
     pricey = namedProduct('P-PRICE', { price: '4.00', inventory: 50 }, { reset: true });

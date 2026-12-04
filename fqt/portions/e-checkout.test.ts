@@ -30,12 +30,12 @@ import { orderEmails, waitForOrderEmails } from '../lib/mail.ts';
 import { statementLogging } from '../lib/settings.ts';
 import { state, update } from '../lib/state.ts';
 
-// Portion E: Customers Check Out (FQT plan §9). Registered customers and
-// guests complete the multi-step checkout; declines, timeouts, stock
-// shortages, retries, and concurrent purchases leave the system consistent.
-// For GUI steps the driver checks the server half; the tester checks the
-// screen. Payment outcomes come from the stub's tokens (FQT plan §2.4), and
-// its activity is read from Checkout's log.
+// Portion E: Customers Check Out (FQT plan Appendix A). Registered customers
+// and guests complete the multi-step checkout; declines, timeouts, stock
+// shortages, retries, and concurrent purchases leave the system consistent. For
+// GUI steps the driver checks the server half; the tester checks the screen.
+// Payment outcomes come from the stub's tokens (lib/checkout.ts), and its
+// activity is read from Checkout's log.
 
 const sleep = (s: number) => new Promise((r) => setTimeout(r, s * 1000));
 
@@ -93,7 +93,8 @@ describe('Portion E: Customers Check Out', () => {
   let pE36 = '';
 
   beforeAll(async () => {
-    // So G can line up gateway calls with transactions (FQT plan §2.3).
+    // So G can line up gateway calls with transactions (fqt/README.md,
+    // "Settings the run changes").
     statementLogging(true);
     c01 = await customer('C-01');
   });

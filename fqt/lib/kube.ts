@@ -5,9 +5,9 @@ import { FORWARD_PORTS, GATEWAY_URL, KUBE_CONTEXT, NAMESPACE, SERVICES } from '.
 import type { ServiceName } from './config.ts';
 import { note } from './evidence.ts';
 
-// kubectl, always against the FQT cluster and namespace (FQT plan §2.2,
-// "kubectl"): configuration changes, stopping and starting services, logs,
-// psql, and port-forwards for internal routes.
+// kubectl, always against the FQT cluster and namespace: configuration changes,
+// stopping and starting services, logs, psql, and port-forwards for internal
+// routes.
 
 /** Runs kubectl and returns its stdout; throws with stderr on failure. */
 export function kubectl(args: string[], input?: string): string {
@@ -153,7 +153,7 @@ const forwards = new Map<ServiceName, ChildProcess>();
 /**
  * The base URL of a service reached directly, not through the Gateway, by a
  * `kubectl port-forward` started on first use. The Gateway never routes
- * /internal/*, so the driver calls internal routes this way (FQT plan §2.1).
+ * /internal/*, so the driver calls internal routes this way.
  */
 export async function serviceUrl(service: ServiceName): Promise<string> {
   const port = FORWARD_PORTS[service];

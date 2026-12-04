@@ -2,8 +2,8 @@ import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Where the FQT driver finds the system under test (FQT plan §2.1). Every
-// value can be overridden with an environment variable of the same name.
+// Where the FQT driver finds the system under test (FQT plan Section 1.2).
+// Every value can be overridden with an environment variable of the same name.
 
 /** The API Gateway, as published by k8s/kind-config.yaml. */
 export const GATEWAY_URL = process.env.GATEWAY_URL ?? 'http://localhost:8081';
@@ -38,8 +38,8 @@ export function resultsDir(): string {
 }
 
 /**
- * Settings the whole run uses (FQT plan §2.3, "Run-wide settings"): Auth logs
- * one-time tokens, and the Gateway doesn't throttle the driver. Portion G
+ * Settings the whole run uses (fqt/README.md, "Settings the run changes"): Auth
+ * logs one-time tokens, and the Gateway doesn't throttle the driver. Portion G
  * restores the defaults before its own steps.
  */
 export const RUN_SETTINGS = {

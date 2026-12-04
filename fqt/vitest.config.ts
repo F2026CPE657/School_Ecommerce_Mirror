@@ -2,10 +2,10 @@ import { BaseSequencer } from 'vitest/node';
 import type { TestSpecification } from 'vitest/node';
 import { defineConfig } from 'vitest/config';
 
-// The FQT driver (fqt/README.md): portions A to H against the kind
-// deployment, one file per portion, run one at a time in name order, since
-// later portions use what earlier ones left behind (FQT plan §4.2).
-// Not part of `npm test`; run with `npm run fqt`.
+// The FQT driver (fqt/README.md): portions A to H against the kind deployment,
+// one file per portion, run one at a time in name order, since later portions
+// use what earlier ones left behind (fqt/README.md). Not part of `npm test`;
+// run with `npm run fqt`.
 
 /** Same-run portions share fqt/results/<FQT_RUN_ID>/; set it to re-run a portion in an earlier run. */
 const runId = process.env.FQT_RUN_ID ?? new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');

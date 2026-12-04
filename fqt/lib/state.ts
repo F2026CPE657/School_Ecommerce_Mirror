@@ -3,10 +3,9 @@ import { join } from 'node:path';
 
 import { resultsDir } from './config.ts';
 
-// What one portion leaves for the next (FQT plan §6-§12, "End state"): the
-// simulated customers, guests, products, and orders. Saved to
-// fqt/results/<run>/state.json after every change, so a portion can also be
-// re-run on its own later in the same run.
+// What one portion leaves for the next: the simulated customers, guests,
+// products, and orders. Saved to fqt/results/<run>/state.json after every
+// change, so a portion can also be re-run on its own later in the same run.
 
 export interface CustomerRecord {
   email: string;

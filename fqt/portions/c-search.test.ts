@@ -6,11 +6,11 @@ import { api, expectError, expectStatus } from '../lib/http.ts';
 import { psql } from '../lib/kube.ts';
 import { update } from '../lib/state.ts';
 
-// Portion C: Customers Search for Items (FQT plan §7). Guests and customers
-// search, browse categories, filter, sort, page, and view product details
-// (PCAT-EXT-01 to 05). For GUI steps the driver checks the server half (the
-// GUI's request and its response); the tester checks the screen. The sample
-// catalog is small, so paging steps use small page sizes.
+// Portion C: Customers Search for Items (FQT plan Appendix A). Guests and
+// customers search, browse categories, filter, sort, page, and view product
+// details (PCAT-EXT-01 to 05). For GUI steps the driver checks the server half
+// (the GUI's request and its response); the tester checks the screen. The
+// sample catalog is small, so paging steps use small page sizes.
 
 interface Summary {
   id: string;

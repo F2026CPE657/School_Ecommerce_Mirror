@@ -2,10 +2,10 @@ import { runTag } from './customers.ts';
 import { psql, psqlValue } from './kube.ts';
 import { state, update } from './state.ts';
 
-// The catalog's data-management path for the FQT (FQT plan §15.1): psql
-// against search.products, used to create the controlled products (P-LOW,
-// P-RACE, P-PRICE, ...) and to change prices and inventory mid-run (C-30,
-// C-31, D-11, E-36, E-40).
+// The catalog's data-management path for the FQT (fqt/README.md, "How Some
+// Steps Work"): psql against search.products, used to create the controlled
+// products (P-LOW, P-RACE, P-PRICE, ...) and to change prices and inventory
+// mid-run (C-30, C-31, D-11, E-36, E-40).
 
 /** The sample catalog's fixed IDs (product-search migration 002). */
 export const SAMPLE = {

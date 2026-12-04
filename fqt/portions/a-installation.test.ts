@@ -9,8 +9,8 @@ import { note } from '../lib/evidence.ts';
 import { api, expectStatus } from '../lib/http.ts';
 import { currentEnv, kubectl, psqlValue, scale, secret, setEnv } from '../lib/kube.ts';
 
-// Portion A: Installation and Startup (FQT plan §5). The release installs
-// from its package, starts healthy and secured, and is configured only
+// Portion A: Installation and Startup (FQT plan Appendix A). The release
+// installs from its package, starts healthy and secured, and is configured only
 // through environment variables.
 
 const REPO = join(FQT_DIR, '..');
@@ -61,7 +61,8 @@ describe('Portion A: Installation and Startup', () => {
     try {
       tag = execFileSync('git', ['describe', '--tags', '--exact-match'], { cwd: REPO, encoding: 'utf8', stdio: 'pipe' }).trim();
     } catch {
-      // Recorded as untagged; the test lead checks the release tag (FQT plan §3.2).
+      // Recorded as untagged; the presenter checks the release tag (FQT plan
+      // step 8.1).
     }
     note(`release: ${tag} at commit ${commit}`);
   });
