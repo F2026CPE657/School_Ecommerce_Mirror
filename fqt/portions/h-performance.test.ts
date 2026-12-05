@@ -9,7 +9,7 @@ import { ERROR_STATUS } from '../../packages/shared/src/errors.ts';
 import { CATEGORIES, createProduct, inventory, lit, SAMPLE } from '../lib/catalog.ts';
 import { ADDRESS, addToCart, choosePayment, confirm, prepareCheckout, submitAddress, summary, TOKENS } from '../lib/checkout.ts';
 import { FQT_DIR, GATEWAY_URL, KUBE_CONTEXT, NAMESPACE, SERVICES, resultsDir } from '../lib/config.ts';
-import { customer, emailFor, PASSWORD, register, remember, runTag, verify } from '../lib/customers.ts';
+import { customer, freshEmailFor, PASSWORD, register, remember, runTag, verify } from '../lib/customers.ts';
 import type { Customer } from '../lib/customers.ts';
 import { note } from '../lib/evidence.ts';
 import { api, direct, expectError, expectStatus } from '../lib/http.ts';
@@ -286,7 +286,7 @@ describe('Portion H: Performance and Reliability', () => {
   });
 
   it('H-8  register and place an order → each email logged with the right template and recipient', async () => {
-    const e = emailFor('H-8');
+    const e = freshEmailFor('H-8');
     const user = await register(e, PASSWORD, 'Customer H-8');
     const verification = await latestAuthEmail(e, 'EMAIL_VERIFICATION');
     expect(verification?.to).toBe(e);

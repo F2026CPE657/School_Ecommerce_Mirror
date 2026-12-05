@@ -161,8 +161,9 @@ describe('GET /cart (CART-EXT-01)', () => {
     const token = await newGuest(server);
     expect((await guestCartRow(token))?.secondsLeft).toBeGreaterThan(3_590);
 
-    // Nearly lapsed; using it starts the window again.
-    await db.query(`UPDATE carts SET expires_at = now() + interval '5 seconds' WHERE session_token_hash = $1`, [
+    // Nearly lapsed (a minute left, so a slow runner can't let it lapse before
+    // the request); using it starts the window again.
+    await db.query(`UPDATE carts SET expires_at = now() + interval '60 seconds' WHERE session_token_hash = $1`, [
       hashSessionToken(token),
     ]);
     const res = await request(server).get('/cart').set(SESSION, token);

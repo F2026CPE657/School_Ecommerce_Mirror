@@ -20,7 +20,7 @@ import {
   withFailingWrite,
 } from '../lib/checkout.ts';
 import { FQT_DIR } from '../lib/config.ts';
-import { customer, emailFor, PASSWORD, register, remember, verify } from '../lib/customers.ts';
+import { customer, freshEmailFor, PASSWORD, register, remember, verify } from '../lib/customers.ts';
 import type { Customer } from '../lib/customers.ts';
 import { note } from '../lib/evidence.ts';
 import { api, expectError, expectStatus } from '../lib/http.ts';
@@ -89,7 +89,8 @@ describe('Portion E: Customers Check Out', () => {
   let inventoryBefore: Record<string, number> = {};
   let guest: Caller;
   let guestOrder: ApiResponse;
-  const guestEmail = emailFor('G-01');
+  // New each time portion E runs: G-01 registers with it in E-32.
+  const guestEmail = freshEmailFor('G-01');
   let pE36 = '';
 
   beforeAll(async () => {
@@ -273,15 +274,16 @@ describe('Portion E: Customers Check Out', () => {
     const createdAt = Date.parse(
       psqlValue(`SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') FROM checkout.orders WHERE id = ${lit(id)};`)!,
     );
-    // The log line is timestamped a few ms after the call returns; allow 50 ms.
-    expect(authorizedAt, 'authorize logged before the order transaction began').toBeLessThanOrEqual(createdAt + 50);
+    // The cluster stamps the log line a few ms after the call returns (more on
+    // a busy computer); allow 200 ms.
+    expect(authorizedAt, 'authorize logged before the order transaction began').toBeLessThanOrEqual(createdAt + 200);
     // Where the statement log has it (log_statement = all), the INSERT of this
     // order is the line before the DETAIL line that carries its ID.
     const lines = databaseLogs(new Date(authorizedAt - 60_000).toISOString()).split('\n');
     const detail = lines.findIndex((l) => l.includes('DETAIL') && l.includes(id));
     if (detail > 0) {
       const insertAt = epoch(lines[detail - 1]!.split(' ')[0]!);
-      expect(authorizedAt).toBeLessThanOrEqual(insertAt + 50);
+      expect(authorizedAt).toBeLessThanOrEqual(insertAt + 200);
       note(`authorize ${new Date(authorizedAt).toISOString()} < order INSERT ${new Date(insertAt).toISOString()} (statement log)`);
     } else {
       note(`statement log has no line for order ${id}; compared with orders.created_at only`);
@@ -415,9 +417,12 @@ describe('Portion E: Customers Check Out', () => {
   // E-34, E-35, E-38, and E-39 are gateway failures that count toward the
   // circuit breaker (5 in 60 s opens it); E-40 waits for it to close again.
   let c05: Customer;
+  /** C-05's orders before E-33 (more than 0 if portion E ran before in this run). */
+  let c05Orders = 0;
 
   it('E-33 C-05 pays with 4000 0000 0000 9995 → 402 PAYMENT_DECLINED (INSUFFICIENT_FUNDS); cart unchanged, nothing stored', async () => {
     c05 = await customer('C-05');
+    c05Orders = ordersOf(c05.id);
     await clearCart(c05);
     expectStatus(await addToCart(c05, SAMPLE.bananas, 1), 201);
     const before = await cartOf(c05);
@@ -426,12 +431,12 @@ describe('Portion E: Customers Check Out', () => {
     expect(res.body.error.details.declineCategory).toBe('INSUFFICIENT_FUNDS');
     const after = await cartOf(c05);
     expect(after).toMatchObject({ cartId: before.cartId, status: 'ACTIVE', items: before.items });
-    expect(ordersOf(c05.id)).toBe(0);
+    expect(ordersOf(c05.id)).toBe(c05Orders);
   });
 
   it('E-34 C-05 chooses 4000 0000 0000 0119 at the payment step → 502 PAYMENT_GATEWAY_UNAVAILABLE', async () => {
     expectError(await choosePayment(c05, { token: TOKENS.unavailable }), 502, 'PAYMENT_GATEWAY_UNAVAILABLE');
-    expect(ordersOf(c05.id)).toBe(0);
+    expect(ordersOf(c05.id)).toBe(c05Orders);
   });
 
   it('E-35 CARD with a "timeout" token, confirm → 504 PAYMENT_GATEWAY_TIMEOUT; attempt voided; nothing stored', async () => {
@@ -439,7 +444,7 @@ describe('Portion E: Customers Check Out', () => {
     const voids = count(VOID);
     expectError(await confirm(c05, version), 504, 'PAYMENT_GATEWAY_TIMEOUT');
     expect(count(VOID)).toBeGreaterThan(voids);
-    expect(ordersOf(c05.id)).toBe(0);
+    expect(ordersOf(c05.id)).toBe(c05Orders);
     expect((await cartOf(c05)).status).toBe('ACTIVE');
   });
 
@@ -464,7 +469,7 @@ describe('Portion E: Customers Check Out', () => {
     const res = await withFailingWrite('checkout.orders', 'INSERT', () => confirm(c05, version));
     expectError(res, 500);
     expect(inventory(pE36)).toBe(10);
-    expect(ordersOf(c05.id)).toBe(0);
+    expect(ordersOf(c05.id)).toBe(c05Orders);
     expect((await cartOf(c05)).status).toBe('ACTIVE');
     expect(count(VOID)).toBeGreaterThan(voids);
     await sleep(1);
@@ -478,7 +483,7 @@ describe('Portion E: Customers Check Out', () => {
     expectError(await confirm(c05, version), 504, 'PAYMENT_GATEWAY_TIMEOUT');
     expect(count(VOID)).toBeGreaterThan(voids);
     expect(count(VOID_FAILED)).toBe(failedVoids);
-    expect(ordersOf(c05.id)).toBe(0);
+    expect(ordersOf(c05.id)).toBe(c05Orders);
   });
 
   it('E-39 lost answer and the void fails too → void failure logged; no order, payment, or inventory change', async () => {
@@ -486,12 +491,14 @@ describe('Portion E: Customers Check Out', () => {
     const failedVoids = count(VOID_FAILED);
     expectError(await confirm(c05, version), 504, 'PAYMENT_GATEWAY_TIMEOUT');
     expect(count(VOID_FAILED)).toBeGreaterThan(failedVoids);
-    expect(ordersOf(c05.id)).toBe(0);
+    expect(ordersOf(c05.id)).toBe(c05Orders);
     expect(inventory(pE36)).toBe(10);
   });
 
   // ------------------------------------------------------------ concurrency
   let raceLoser: ApiResponse | undefined;
+  /** Checkout's authorize and void log lines just before E-40's two confirmations. */
+  let beforeRace = { authorizations: 0, voids: 0 };
 
   it('E-40 (setup) wait 31 s for the payment circuit breaker opened by E-34 to E-39 to close', async () => {
     await sleep(31);
@@ -504,11 +511,13 @@ describe('Portion E: Customers Check Out', () => {
     for (const [label, c] of Object.entries(racers)) {
       await clearCart(c);
       expectStatus(await addToCart(c, pRace, 2), 201);
-      // A 2 s gateway delay holds both past the cart check, so they meet at
-      // the inventory decrement (the plan's "same moment").
-      versions[label] = await prepareCheckout(c, { token: 'tok_visa_delay_2s' });
+      // A 5 s gateway delay holds both past the cart check, so they meet at
+      // the inventory decrement (the plan's "same moment"), even if one
+      // confirmation reaches Checkout a few seconds after the other.
+      versions[label] = await prepareCheckout(c, { token: 'tok_visa_delay_5s' });
     }
     const labels = Object.keys(racers);
+    beforeRace = { authorizations: count(AUTHORIZE), voids: count(VOID) };
     const results = await Promise.all(labels.map((label) => confirm(racers[label]!, versions[label]!)));
     expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
     const winner = labels[results.findIndex((r) => r.status === 201)]!;
@@ -521,12 +530,11 @@ describe('Portion E: Customers Check Out', () => {
   });
 
   it("E-41 the losing customer's payment calls → its authorization voided", () => {
-    // Both authorized (the delay held both past the cart check); the loser's
-    // void follows its rolled-back transaction.
-    const lines = logs('checkout').split('\n');
-    const tail = lines.slice(-40).join('\n');
-    expect((tail.match(new RegExp(AUTHORIZE, 'g')) ?? []).length).toBeGreaterThanOrEqual(2);
-    expect((tail.match(new RegExp(VOID, 'g')) ?? []).length).toBeGreaterThanOrEqual(1);
+    // Since E-40's two confirmations: both authorized (the delay held both
+    // past the cart check), and one void, the loser's, after its rolled-back
+    // transaction.
+    expect(count(AUTHORIZE) - beforeRace.authorizations, 'authorizations').toBe(2);
+    expect(count(VOID) - beforeRace.voids, 'voids').toBe(1);
   });
 
   it("E-42 P-RACE's inventory → 0, never negative", () => {

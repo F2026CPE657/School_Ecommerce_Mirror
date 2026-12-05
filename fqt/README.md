@@ -45,8 +45,8 @@ The full run takes about 12 minutes. Most of it is spent waiting on purpose: tok
 | `npm run fqt -- portions/e-` | One portion (any part of the file name works) |
 | `npm run fqt -- -t "E-40"` | Only steps whose name contains `E-40`. Steps within a portion build on each other (E-7 needs the cart E-1 to E-6 left), so use this for steps that stand alone or to re-check one fix. |
 | `FQT_RUN_ID=<id> npm run fqt -- portions/f-` | Add a portion to an earlier run, reusing that run's customers, carts, and orders |
-| `npm run fqt:prepare` | Turn on the run-wide settings ahead of time (see below) |
-| `npm run fqt:restore` | Put the deployed defaults back |
+| `npm run fqt:prepare` | Turn on the run-wide settings ahead of time (see below), after putting back anything a stopped run left behind |
+| `npm run fqt:restore` | Put the deployed defaults back, including anything a stopped run left behind |
 | `npm run fqt:order-status -- <order number> <STATUS>` | Act as support staff and move one order to PROCESSING, SHIPPED, DELIVERED, or CANCELLED (the storefront has no staff screen). Used in Journey 6 of the FQT plan. |
 | `npm run fqt:email-code -- <email>` | Print the newest email-verification code Auth "sent" to that address (no real email is sent; Auth logs it). Needs the test settings on (`npm run fqt:prepare`). Used in Journey 3 of the FQT plan, where the tester types the code into the profile page. |
 
@@ -68,6 +68,10 @@ The driver applies its test settings at the start and puts the defaults back at 
 - **Gateway `RATE_LIMIT_MAX=100000`**, so the driver's thousands of requests aren't throttled.
 
 Portion G switches both back to the defaults for its own steps (G-24 needs the real rate limit). Portion H turns them on again to create its load-test customers. Each change restarts only that service. Steps that change other settings (token lifetimes in B, the session lifetime in E, a database URL in A) restore them when they finish, even if the step fails. Statement logging in the database is on from portion E to the end of G.
+
+### If a run is stopped partway
+
+A run stopped partway (Ctrl+C, a closed terminal, a laptop that slept) never gets to undo what its current step changed: a shortened lifetime, a stopped service, a forced-failure trigger in the database, statement logging, test products, a `kubectl port-forward` still holding a local port. Every run starts by putting all of that back to the deployed state (`lib/cleanup.ts`), and so do `npm run fqt:prepare` and `npm run fqt:restore`; on a clean deployment they find nothing to do. A run also restocks any sample product earlier runs have bought below half its starting stock, so repeated rehearsals without `bash k8s/reset-db.sh` don't run out.
 
 In the FQT session the run comes before the customer journeys. It leaves its test customers and orders behind, and it has bought some of the real products, so the plan's Section 6.3 follows it with `bash k8s/reset-db.sh` (fresh data) and `npm run fqt:prepare` (test settings back on for the tester).
 
@@ -117,6 +121,8 @@ These steps of the plan aren't automated; the plan's Parts 1 and 4 cover them li
 - **Migrations** (H-23): the driver creates a throwaway database in the cluster's Postgres, reaches it through a port-forward on local port 15432, and runs the project's own `db:migrate` tool against it: apply everything, roll each service all the way back, apply again, checking the tables after each pass. The database is dropped afterwards; the deployment's own database is never touched.
 - **Data changes** (C-30, C-31, D-11, E-36, E-40): products are created and changed with psql against `search.products` (`lib/catalog.ts`), the plan's data-management path. The driver's own test products (SKU `FQT-…`, named "FQT …") are removed at the end of every run, and by `npm run fqt:restore` if a run was stopped partway, so the storefront shows only the real catalog.
 - **Who wrote what** (G-35, G-38): every service connects to the database as the same user, so the driver briefly adds the client's address to the statement log and maps addresses to pods.
+- **Log windows** (F-13, F-20, G-28 to G-41): a step that reads "the log since it started" takes that moment from the cluster's clock (`clusterNow()` in `lib/kube.ts`), not this computer's, and keeps only the lines stamped at or after it. The two clocks can drift apart, especially after the computer sleeps.
+- **Retries:** a request that is safe to repeat (a read, setting a value, or a confirmation with its Idempotency-Key) is sent once more if its kept-alive connection turns out to have been closed by a restart. Any other request (adding to a cart, registering) goes on a connection of its own, so it is never sent twice.
 
 ## Known Findings
 
@@ -129,11 +135,14 @@ Behavior the driver found that differs from the plan or is a defect. The tests c
 ```
 fqt/
   vitest.config.ts   portions in order, one at a time; reporter; results folder
-  global-setup.ts    checks the deployment, applies and restores the run-wide settings
+  global-setup.ts    cleans up after a stopped run, checks the deployment, applies
+                     and restores the run-wide settings
+  portion-setup.ts   closes each portion's port-forwards when it ends
   reporter.ts        the one-line-per-step output
   settings.ts        npm run fqt:prepare / fqt:restore
   lib/               shared driver code: HTTP and evidence, kubectl and psql,
-                     customers, catalog, checkout, emails, run state
+                     customers, catalog, checkout, emails, run state, and the
+                     clean-up after a stopped run
   portions/          one file per portion, A to H
 ```
 

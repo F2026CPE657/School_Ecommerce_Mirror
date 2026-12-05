@@ -96,20 +96,55 @@ export function scale(target: string, replicas: number): void {
 }
 
 /**
+ * The cluster's clock now (the database's clock_timestamp(), in UTC with
+ * microseconds), for starting a log window. Log lines are timestamped by the
+ * cluster, whose clock (kind's node, in Docker's VM) can run ahead of or
+ * behind this computer's, more so after it has slept; a window started from
+ * this computer's clock could miss lines or include earlier ones.
+ */
+export function clusterNow(): string {
+  return psql(`SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"');`, { readOnly: true })[0]![0]!;
+}
+
+/**
  * A service's log, with timestamps (`kubectl logs --timestamps`), from every
- * pod it has (during a rollout the old and new pod both exist).
+ * pod it has (during a rollout the old and new pod both exist). With `since`
+ * (from clusterNow()), only the lines logged at or after that moment.
  */
 export function logs(deployment: string, since?: string): string {
   const args = ['logs', '-l', `app=${deployment}`, '--timestamps', '--tail=-1', '--max-log-requests=10'];
-  if (since) args.push(`--since-time=${since}`);
-  return kubectl(args);
+  if (since) args.push(`--since-time=${wholeSecond(since)}`);
+  return linesSince(kubectl(args), since);
 }
 
 /** Like logs(), for the database pod. */
 export function databaseLogs(since?: string): string {
   const args = ['logs', 'postgres-0', '--timestamps'];
-  if (since) args.push(`--since-time=${since}`);
-  return kubectl(args);
+  if (since) args.push(`--since-time=${wholeSecond(since)}`);
+  return linesSince(kubectl(args), since);
+}
+
+// kubectl's --since-time takes whole seconds (it would start the window up to
+// a second early), so it only narrows what is fetched; linesSince() then keeps
+// exactly the lines at or after `since`, by each line's own timestamp.
+const wholeSecond = (iso: string) => `${iso.slice(0, 19)}Z`;
+
+/** A sortable key for an RFC 3339 UTC time with any number of fraction digits. */
+function timeKey(iso: string): string | undefined {
+  const m = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?Z$/.exec(iso);
+  return m ? `${m[1]}.${(m[2] ?? '').padEnd(9, '0').slice(0, 9)}` : undefined;
+}
+
+function linesSince(text: string, since?: string): string {
+  const from = since && timeKey(since);
+  if (!from) return text;
+  return text
+    .split('\n')
+    .filter((line) => {
+      const at = timeKey(line.split(' ', 1)[0]!);
+      return at === undefined ? line !== '' : at >= from;
+    })
+    .join('\n');
 }
 
 /**
@@ -175,10 +210,50 @@ export async function serviceUrl(service: ServiceName): Promise<string> {
   throw new Error(`kubectl port-forward to ${service} on port ${port} did not come up`);
 }
 
-/** Stops every port-forward (a restarted pod breaks them anyway). */
+/** Stops every port-forward this process started (a restarted pod breaks them anyway). */
 export function closeForwards(): void {
   for (const child of forwards.values()) child.kill();
   forwards.clear();
+}
+
+/**
+ * Stops `kubectl port-forward` processes still holding the driver's local
+ * ports, left by a run that was stopped partway (a stale one keeps the port,
+ * so a new forward can't start, and stops working once its pod restarts).
+ * Only kubectl processes are stopped; returns how many.
+ */
+export function stopStrayForwards(): number {
+  const ports = Object.values(FORWARD_PORTS);
+  try {
+    if (process.platform === 'win32') {
+      const script =
+        `Get-NetTCPConnection -LocalPort ${ports.join(',')} -State Listen -ErrorAction SilentlyContinue | ` +
+        `Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { ` +
+        `$p = Get-Process -Id $_ -ErrorAction SilentlyContinue; ` +
+        `if ($p -and $p.ProcessName -eq 'kubectl') { Stop-Process -Id $_ -Force; $_ } }`;
+      const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      return out.split('\n').filter((l) => l.trim()).length;
+    }
+    let stopped = 0;
+    for (const port of ports) {
+      let pids: string[] = [];
+      try {
+        pids = execFileSync('lsof', ['-t', `-iTCP:${port}`, '-sTCP:LISTEN'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').filter(Boolean);
+      } catch {
+        continue; // nothing listening (lsof exits 1)
+      }
+      for (const pid of pids) {
+        const name = execFileSync('ps', ['-p', pid, '-o', 'comm='], { encoding: 'utf8' }).trim();
+        if (name.endsWith('kubectl')) {
+          process.kill(Number(pid));
+          stopped++;
+        }
+      }
+    }
+    return stopped;
+  } catch {
+    return 0; // best effort: a forward that can't start still says so clearly
+  }
 }
 
 async function reachable(url: string): Promise<boolean> {

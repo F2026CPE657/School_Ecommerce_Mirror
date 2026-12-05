@@ -138,7 +138,8 @@ describe('GET /internal/carts/current (CART-INT-01)', () => {
 
   it("returns a guest's cart by the forwarded session token, extending its life", async () => {
     const token = await newGuestWith(PRODUCT_ID, 1);
-    await db.query(`UPDATE carts SET expires_at = now() + interval '5 seconds' WHERE session_token_hash = $1`, [
+    // A minute left, so a slow runner can't let it lapse before the request.
+    await db.query(`UPDATE carts SET expires_at = now() + interval '60 seconds' WHERE session_token_hash = $1`, [
       hashSessionToken(token),
     ]);
 

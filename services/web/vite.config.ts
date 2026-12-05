@@ -27,5 +27,7 @@ export default defineConfig({
     // e2e/ holds the Playwright browser tests (`npm run test:e2e`), which
     // Vitest can't run.
     exclude: [...configDefaults.exclude, 'e2e/**'],
+    // Shared settings for the component tests (test/setup.ts).
+    setupFiles: ['./test/setup.ts'],
   },
 });

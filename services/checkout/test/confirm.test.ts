@@ -776,7 +776,10 @@ describe('concurrent confirmations', () => {
   // connection, so the two transactions then run one after the other, as
   // PostgreSQL's row lock on the product would make them.
   it('lets exactly one of two concurrent confirmations take the last unit; the other is voided (FR-4.13; TC-CHK-020)', async () => {
-    const { app, paymentGateway, notifier, cartService } = buildApp(db);
+    // The first authorization waits at the barrier below until the second
+    // arrives, and the gateway timeout is counting meanwhile: give it far more
+    // than the default 200 ms, or a slow runner turns the first into a 504.
+    const { app, paymentGateway, notifier, cartService } = buildApp(db, {}, { gatewayTimeoutMs: 30_000 });
     const productId = await seedProduct(db, { inventory: 1 });
     const first = await seedGuestCart(db, [{ productId, quantity: 1 }]);
     const second = await seedGuestCart(db, [{ productId, quantity: 1 }]);

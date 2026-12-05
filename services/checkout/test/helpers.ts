@@ -181,17 +181,22 @@ export function fakeCartService(db: TestDb) {
  * A test app wired to stubs; the stubs are returned so tests can inspect or
  * rig them. `paymentGateway` is the stub gateway itself (its `described`,
  * `authorizations`, and `voids` record every call); the app reaches it
- * through withResilience, as in production, with a 200 ms timeout.
+ * through withResilience, as in production, with a 200 ms timeout (or
+ * `gatewayTimeoutMs`).
  * `notifier.sent` records every Notification.send payload; `gatewayLog` the
  * gateway-timing log lines. The acting cart comes from fakeCartService through
  * the real httpCartReader (CART-INT-01); `cartService` exposes its calls.
  */
-export function buildApp(db: TransactionalDb, overrides: Partial<CheckoutOptions> = {}) {
+export function buildApp(
+  db: TransactionalDb,
+  overrides: Partial<CheckoutOptions> = {},
+  { gatewayTimeoutMs = 200 }: { gatewayTimeoutMs?: number } = {},
+) {
   const paymentGateway = createStubPaymentGateway();
   const notifier = createStubNotifier({ deliver: () => {} });
   const addressBook = { getSavedAddress: vi.fn<AddressBook['getSavedAddress']>() };
   const gatewayLog: string[] = [];
-  const config = { ...DEFAULT_CONFIG, paymentGatewayTimeoutMs: 200 };
+  const config = { ...DEFAULT_CONFIG, paymentGatewayTimeoutMs: gatewayTimeoutMs };
   const cartService = fakeCartService(db as TestDb);
   const options: CheckoutOptions = {
     config,

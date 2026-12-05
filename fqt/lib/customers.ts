@@ -1,5 +1,7 @@
+import { lit } from './catalog.ts';
 import { api, expectStatus } from './http.ts';
 import type { Caller } from './http.ts';
+import { psqlValue } from './kube.ts';
 import { emailedToken } from './mail.ts';
 import { state, update } from './state.ts';
 import type { CustomerRecord } from './state.ts';
@@ -19,6 +21,18 @@ export function runTag(): string {
 /** A unique email address for a label like "C-01". */
 export function emailFor(label: string): string {
   return `${label.toLowerCase().replace(/[^a-z0-9]/g, '')}.${runTag()}@fqt.example.com`;
+}
+
+/**
+ * emailFor(label) if no account has it yet; otherwise the same with a number
+ * added (h8.<run>.2@...). For steps that register a new account, so running
+ * their portion again in the same run (FQT_RUN_ID) doesn't hit "already exists".
+ */
+export function freshEmailFor(label: string): string {
+  for (let n = 1; ; n++) {
+    const email = n === 1 ? emailFor(label) : emailFor(label).replace('@', `.${n}@`);
+    if (psqlValue(`SELECT count(*) FROM auth.users WHERE lower(email) = lower(${lit(email)});`) === '0') return email;
+  }
 }
 
 export interface Customer extends CustomerRecord, Caller {
