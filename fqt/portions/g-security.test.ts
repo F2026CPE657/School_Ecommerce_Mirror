@@ -367,7 +367,15 @@ describe('Portion G: Security and Data Integrity', () => {
 
   it('G-17 payments and checkout_sessions → no card number or security code; only brand and last 4', () => {
     for (const table of ['checkout.payments', 'checkout.checkout_sessions']) {
-      expect(psqlValue(`SELECT count(*) FROM ${table} t WHERE regexp_replace(row_to_json(t)::text, '"[^"]*@[^"]*"', '""', 'g') ~ '[0-9]{13,19}';`), table).toBe('0');
+      // None of the card numbers the run used, in any column.
+      expect(psqlValue(`SELECT count(*) FROM ${table} t WHERE regexp_replace(row_to_json(t)::text, '[ -]', '', 'g') ~ '(${CARD_NUMBERS.join('|')})';`), table).toBe('0');
+      // No other card-length number (13 to 19 digits) in the columns a
+      // shopper's input can reach. Values the system makes are skipped (ids,
+      // times, the amount, token hashes, and the random gateway_reference and
+      // summary_version): random hex is sometimes all digits by chance. So are
+      // email addresses, which test emails can make from a timestamp.
+      const input = `(SELECT jsonb_object_agg(key, value) FROM jsonb_each(to_jsonb(t)) WHERE key !~ '(^id|_id|_hash|_at|^amount|^gateway_reference|^summary_version)$')::text`;
+      expect(psqlValue(`SELECT count(*) FROM ${table} t WHERE regexp_replace(${input}, '"[^"]*@[^"]*"', '""', 'g') ~ '[0-9]{13,19}';`), table).toBe('0');
       expect(psqlValue(`SELECT count(*) FROM ${table} t WHERE row_to_json(t)::text ~* '"(cvc|cvv|security_?code|card_?number)"';`), table).toBe('0');
     }
     expect(psqlValue(`SELECT count(*) FROM checkout.payments WHERE card_last4 IS NOT NULL AND card_last4 !~ '^[0-9]{4}$';`)).toBe('0');
