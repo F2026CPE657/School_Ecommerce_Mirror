@@ -26,6 +26,7 @@ export default defineConfig({
     environment: 'node',
     env: { FQT_RUN_ID: runId },
     globalSetup: ['./global-setup.ts'],
+    setupFiles: ['./portion-setup.ts'],
     fileParallelism: false,
     sequence: { sequencer: PortionOrder },
     // Steps wait on real lifetimes, restarts, and timeouts.

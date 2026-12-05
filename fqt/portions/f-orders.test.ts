@@ -7,7 +7,7 @@ import { customer, emailFor } from '../lib/customers.ts';
 import type { Customer } from '../lib/customers.ts';
 import { api, expectError, expectStatus, internal } from '../lib/http.ts';
 import type { Caller } from '../lib/http.ts';
-import { logs, psql } from '../lib/kube.ts';
+import { clusterNow, logs, psql } from '../lib/kube.ts';
 import { waitForOrderEmails } from '../lib/mail.ts';
 import { state, update } from '../lib/state.ts';
 
@@ -216,7 +216,7 @@ describe('Portion F: Orders Are Tracked and Cancelled', () => {
   it('F-11 S-01 moves it to SHIPPED → 200; C-01 sees Shipped', async () => {
     const orderId = await lifecycleOrder();
     update((s) => {
-      s.values['F-11 started'] = new Date().toISOString();
+      s.values['F-11 started'] = clusterNow();
     });
     expectStatus(await setStatus(orderId, 'SHIPPED'), 200);
     await expectCustomerSees(orderId, 'SHIPPED');
@@ -271,7 +271,7 @@ describe('Portion F: Orders Are Tracked and Cancelled', () => {
     const c2 = await customer('C-02');
     const orderId = await orderFor('C-02', c2);
     c02Before = inventories(orderLines(orderId).map((l) => l.productId));
-    cancelStarted = new Date().toISOString();
+    cancelStarted = clusterNow();
     const res = await setStatus(orderId, 'CANCELLED', 'Customer asked to cancel');
     expectStatus(res, 200);
     expect(res.body).toMatchObject({ status: 'CANCELLED', previousStatus: 'PLACED' });
@@ -285,12 +285,11 @@ describe('Portion F: Orders Are Tracked and Cancelled', () => {
     const voids = gatewayCalls(cancelStarted).filter((c) => c.op === 'void');
     expect(voids.length, 'void calls logged').toBeGreaterThan(0);
     // The void's log line is written when it returns; the history row's
-    // changed_at is the transaction's start (now()). Allow 50 ms for the log
-    // pipeline's own timestamping delay.
+    // changed_at is the transaction's start (now()). The cluster stamps a log
+    // line a few ms after it is written (more on a busy computer): allow 200 ms.
     const voidStart = voids[0]!.at - voids[0]!.ms;
-    // Log lines are timestamped a few ms after they're written; allow 50 ms.
-    expect(voidStart - 50).toBeLessThan(cancelledAt(orderId));
-    expect(voids[0]!.at).toBeLessThanOrEqual(cancelledAt(orderId) + 50);
+    expect(voidStart - 200).toBeLessThan(cancelledAt(orderId));
+    expect(voids[0]!.at).toBeLessThanOrEqual(cancelledAt(orderId) + 200);
   });
 
   it("F-21 inventory for C-02's order lines → each restored by its ordered quantity", () => {

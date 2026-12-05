@@ -123,8 +123,9 @@ export function useAuthHarness(): Harness {
   beforeAll(async () => {
     db = await createMigratedPGlite([{ schema: SCHEMA, dir: MIGRATIONS_DIR }]);
     app = createApp(db, { config: testConfig, notifier: { send: (payload) => void sent.push(payload) } });
-    // Loading the WebAssembly engine takes a couple of seconds.
-  }, 30_000);
+    // Loading the WebAssembly engine takes a couple of seconds (more on a busy
+    // CI runner); 60 s, like every other PGlite setup.
+  }, 60_000);
 
   afterAll(async () => {
     await db?.close();

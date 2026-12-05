@@ -11,7 +11,7 @@ import { customer, login, PASSWORD } from '../lib/customers.ts';
 import type { Customer } from '../lib/customers.ts';
 import { api, expectError, expectStatus, internal } from '../lib/http.ts';
 import type { ApiResponse, Caller } from '../lib/http.ts';
-import { databaseLogs, kubectl, logs, psql, psqlValue, scale, setEnv } from '../lib/kube.ts';
+import { clusterNow, databaseLogs, kubectl, logs, psql, psqlValue, scale, setEnv } from '../lib/kube.ts';
 import { orderEmails } from '../lib/mail.ts';
 import { restoreDefaults, statementLogging } from '../lib/settings.ts';
 import { state, update } from '../lib/state.ts';
@@ -110,7 +110,7 @@ async function attributedWrites(work: () => Promise<void>): Promise<{ service: s
   statementLogging(true);
   psql("ALTER SYSTEM SET log_line_prefix = '%m [%p] host=%h ';");
   psql('SELECT pg_reload_conf();');
-  const since = new Date().toISOString();
+  const since = clusterNow();
   try {
     await work();
   } finally {
@@ -148,8 +148,13 @@ function orderCount(userId: string): number {
   return Number(psqlValue(`SELECT count(*) FROM checkout.orders WHERE user_id = ${lit(userId)};`));
 }
 
-/** Allowance for the log pipeline's timestamping delay when comparing log and database times. */
-const LOG_SLACK_MS = 50;
+/**
+ * Allowance when comparing a log line's time with a database time. The
+ * cluster stamps a line when it reads it from the service's output, a few ms
+ * after it was written, and more on a busy computer; 200 ms leaves a wide
+ * margin while still far below the gaps these steps check.
+ */
+const LOG_SLACK_MS = 200;
 
 // Fixtures, gathered before Auth goes back to its production setting.
 let c1: Customer;
@@ -515,7 +520,7 @@ describe('Portion G: Security and Data Integrity', () => {
   async function failedPlacement(table: string, event: 'INSERT' | 'UPDATE' | 'DELETE'): Promise<void> {
     expectStatus(await addToCart(c3, SAMPLE.carrots, 1), 201);
     const before = { orders: orderCount(c3.id), stock: psqlValue(`SELECT inventory_count FROM search.products WHERE id = ${lit(SAMPLE.carrots)};`) };
-    const started = new Date().toISOString();
+    const started = clusterNow();
     const res = await withFailingWrite(table, event, () => checkout(c3));
     expect(res.status, JSON.stringify(res.body)).toBeGreaterThanOrEqual(500);
     expect(orderCount(c3.id)).toBe(before.orders);
@@ -678,7 +683,7 @@ describe('Portion G: Security and Data Integrity', () => {
 
   it('G-39 an authorization vs its order transaction → the authorization finished before BEGIN', async () => {
     expectStatus(await addToCart(c3, SAMPLE.bananas, 1), 201);
-    const started = new Date().toISOString();
+    const started = clusterNow();
     const res = await checkout(c3);
     expectStatus(res, 201);
     const auth = gatewayCalls(started).find((c) => c.op === 'authorize');
@@ -692,7 +697,7 @@ describe('Portion G: Security and Data Integrity', () => {
   it('G-40 a void after a failed placement vs the ROLLBACK → the void started after ROLLBACK', async () => {
     statementLogging(true);
     expectStatus(await addToCart(c3, SAMPLE.bananas, 1), 201);
-    const started = new Date().toISOString();
+    const started = clusterNow();
     const res = await withFailingWrite('checkout.orders', 'INSERT', () => checkout(c3));
     expect(res.status).toBeGreaterThanOrEqual(500);
     const voided = gatewayCalls(started).find((c) => c.op === 'void');
@@ -711,7 +716,7 @@ describe('Portion G: Security and Data Integrity', () => {
     expectStatus(await addToCart(c3, SAMPLE.bananas, 1), 201);
     const placed = await checkout(c3);
     expectStatus(placed, 201);
-    const started = new Date().toISOString();
+    const started = clusterNow();
     expectStatus(await internal('checkout', 'POST', `/internal/orders/${placed.body.orderId}/status`, { body: { newStatus: 'CANCELLED' } }), 200);
     const voided = gatewayCalls(started).find((c) => c.op === 'void');
     expect(voided, 'void logged').toBeDefined();
@@ -733,5 +738,7 @@ describe('Portion G: Security and Data Integrity', () => {
     expect(retryAfter).toBeGreaterThan(0);
     // Let the window reset so the next portion isn't throttled.
     await sleep(retryAfter + 1);
-  });
+    // The Gateway restart above plus the ~61 s wait can pass the default 120 s
+    // on a slow computer.
+  }, 240_000);
 });

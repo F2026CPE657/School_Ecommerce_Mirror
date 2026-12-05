@@ -71,11 +71,12 @@ export async function startFakeDownstream(name: string): Promise<FakeDownstream>
   };
 }
 
-/** A base URL with nothing listening (a port that was just freed). */
+/**
+ * A base URL with nothing listening. Port 1 is reserved (tcpmux) and is never
+ * handed out to a server listening on port 0, so no other test can start
+ * listening on it. A port that was just freed could be: test files run in
+ * parallel, and one did take such a port, so the "unreachable" service answered.
+ */
 export async function unusedUrl(): Promise<string> {
-  const server = http.createServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as AddressInfo;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return `http://127.0.0.1:${port}`;
+  return 'http://127.0.0.1:1';
 }

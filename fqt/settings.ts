@@ -4,19 +4,20 @@
 // products the automated checks left behind. Each restarts only the services
 // whose settings change.
 
-import { removeTestProducts } from './lib/catalog.ts';
-import { applyRunSettings, restoreDefaults, statementLogging } from './lib/settings.ts';
+import { cleanUpAfterStoppedRun } from './lib/cleanup.ts';
+import { applyRunSettings, restoreDefaults } from './lib/settings.ts';
 
+// Both also put back anything a stopped run of the automated checks left
+// behind (lib/cleanup.ts), so the store works normally afterwards.
 const action = process.argv[2];
 if (action === 'apply') {
   console.log('Applying the FQT run-wide settings (Auth NODE_ENV=development, Gateway RATE_LIMIT_MAX=100000)...');
+  for (const fix of cleanUpAfterStoppedRun()) console.log(`  ${fix}`);
   applyRunSettings();
 } else if (action === 'restore') {
   console.log('Restoring the deployed defaults...');
-  statementLogging(false);
+  for (const fix of cleanUpAfterStoppedRun()) console.log(`  ${fix}`);
   restoreDefaults();
-  const removed = removeTestProducts();
-  if (removed > 0) console.log(`Removed ${removed} leftover test products.`);
 } else {
   console.error('usage: node fqt/settings.ts apply|restore');
   process.exit(2);

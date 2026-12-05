@@ -1,4 +1,5 @@
 import { randomInt } from 'node:crypto';
+import http from 'node:http';
 
 import { expect } from 'vitest';
 
@@ -86,24 +87,34 @@ async function call<T>(base: string, method: string, path: string, options: Call
   Object.assign(headers, options.headers);
 
   const started = performance.now();
-  const send = () =>
-    fetch(`${base}${path}`, {
-      method,
-      headers,
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
-      signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
-    });
-  let res: Response;
-  try {
-    res = await send();
-  } catch (err) {
-    // A kept-alive connection the server closed while a step waited (e.g. on a
-    // restart) fails before the request is sent; send it once more.
-    const code = (err as { cause?: { code?: string } }).cause?.code;
-    if (code !== 'UND_ERR_SOCKET' && code !== 'ECONNRESET') throw err;
-    res = await send();
+  const init = {
+    method,
+    headers,
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
+  };
+  let res: { status: number; headers: Headers; text: string };
+  if (safeToRepeat(method, path, headers)) {
+    const send = async () => {
+      const r = await fetch(`${base}${path}`, init);
+      return { status: r.status, headers: r.headers, text: await r.text() };
+    };
+    try {
+      res = await send();
+    } catch (err) {
+      // A kept-alive connection the server closed while a step waited (e.g. on
+      // a restart) fails; this request is safe to send once more.
+      const code = (err as { cause?: { code?: string } }).cause?.code;
+      if (code !== 'UND_ERR_SOCKET' && code !== 'ECONNRESET') throw err;
+      res = await send();
+    }
+  } else {
+    // Not safe to send twice (e.g. adding to a cart): a failed connection
+    // can't tell whether the server already acted on it. A new connection
+    // for each such request has nothing stale to fail on, so no retry is needed.
+    res = await sendOnNewConnection(`${base}${path}`, init);
   }
-  const text = await res.text();
+  const text = res.text;
   const ms = Math.round(performance.now() - started);
   let body: unknown = null;
   if (text) {
@@ -118,6 +129,42 @@ async function call<T>(base: string, method: string, path: string, options: Call
     response: { status: res.status, body, ms },
   });
   return { status: res.status, body: body as T, headers: res.headers, ms };
+}
+
+/**
+ * Requests that change nothing more when repeated: the idempotent methods,
+ * PATCH (the driver only uses it to set a cart line's quantity), the checkout
+ * steps that just set a value (the address, the payment method), and any
+ * request the server de-duplicates by its Idempotency-Key.
+ */
+function safeToRepeat(method: string, path: string, headers: Record<string, string>): boolean {
+  if (['GET', 'HEAD', 'OPTIONS', 'PUT', 'PATCH', 'DELETE'].includes(method.toUpperCase())) return true;
+  if (/^\/api\/checkout\/(address|payment-method)$/.test(path)) return true;
+  return Object.keys(headers).some((h) => h.toLowerCase() === 'idempotency-key');
+}
+
+/** One HTTP request on a connection of its own (closed afterwards). */
+function sendOnNewConnection(
+  url: string,
+  init: { method: string; headers: Record<string, string>; body?: string; signal: AbortSignal },
+): Promise<{ status: number; headers: Headers; text: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, { method: init.method, headers: init.headers, agent: false, signal: init.signal }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('error', reject);
+      res.on('end', () => {
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(res.headers)) {
+          if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(', ') : value);
+        }
+        resolve({ status: res.statusCode ?? 0, headers, text: Buffer.concat(chunks).toString('utf8') });
+      });
+    });
+    req.on('error', reject);
+    if (init.body !== undefined) req.write(init.body);
+    req.end();
+  });
 }
 
 /** Passwords stay out of the evidence file (TC-SEC-002 searches for them). */
