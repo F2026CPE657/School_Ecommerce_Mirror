@@ -185,6 +185,16 @@ describe('stubPaymentSdk', () => {
     expect(await stubPaymentSdk.walletToken()).toMatch(/^tok_wallet_/);
   });
 
+  it("puts the card's last 4 in the token, so the review shows the card entered", async () => {
+    expect(await stubPaymentSdk.tokenizeCard(card)).toMatch(/^tok_visa_last4_4242_/);
+    expect(await stubPaymentSdk.tokenizeCard({ ...card, number: '4000 0000 0000 9995' })).toMatch(
+      /^tok_decline_insufficient_funds_last4_9995_/,
+    );
+    // Other valid numbers: a Mastercard range is a Mastercard, anything else a Visa.
+    expect(await stubPaymentSdk.tokenizeCard({ ...card, number: '5105 1051 0510 5100' })).toMatch(/^tok_mastercard_last4_5100_/);
+    expect(await stubPaymentSdk.tokenizeCard({ ...card, number: '4111 1111 1111 1111' })).toMatch(/^tok_visa_last4_1111_/);
+  });
+
   it('rejects an invalid card with its field errors', async () => {
     await expect(stubPaymentSdk.tokenizeCard({ ...card, cvc: '' })).rejects.toMatchObject({
       fields: { cvc: 'Enter the 3 or 4 digit security code.' },

@@ -121,6 +121,9 @@ describe('Payment Integration Adapter stub (ICD §5.6.1)', () => {
     expect(await gateway.describeToken('tok_visa')).toEqual({ valid: true, brand: 'VISA', last4: '4242' });
     expect(await gateway.describeToken('tok_mastercard')).toEqual({ valid: true, brand: 'MASTERCARD', last4: '5454' });
     expect(await gateway.describeToken('tok_invalid')).toEqual({ valid: false, brand: null, last4: null });
+    // The storefront SDK's last4 marker gives the card's own last 4.
+    expect(await gateway.describeToken('tok_decline_insufficient_funds_last4_9995_ab12cd34')).toEqual({ valid: true, brand: 'VISA', last4: '9995' });
+    expect(await gateway.describeToken('tok_mastercard_last4_5100_x1')).toEqual({ valid: true, brand: 'MASTERCARD', last4: '5100' });
     expect(await gateway.authorize({ ...request, paymentToken: 'tok_visa' })).toEqual({
       approved: true,
       gatewayReference: expect.stringMatching(/^gw_stub_/),

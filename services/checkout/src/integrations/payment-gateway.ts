@@ -144,7 +144,9 @@ export interface StubPaymentGatewayLog {
  *
  * Tokens containing `mastercard` describe as a Mastercard ending 5454,
  * tokens containing `wallet` as a digital wallet with no brand or last4, and
- * all others as a Visa ending 4242. Every other void is accepted (returns true).
+ * all others as a Visa ending 4242; a `last4_NNNN` marker (added by the
+ * storefront's stub SDK, services/web/src/payment-sdk.ts) gives the card's own
+ * last 4 instead. Every other void is accepted (returns true).
  */
 export function createStubPaymentGateway(): PaymentGateway & StubPaymentGatewayLog {
   const described: string[] = [];
@@ -162,7 +164,9 @@ export function createStubPaymentGateway(): PaymentGateway & StubPaymentGatewayL
       if (paymentToken.includes('invalid')) return { valid: false, brand: null, last4: null };
       if (paymentToken.includes('wallet')) return { valid: true, brand: null, last4: null };
       const mastercard = paymentToken.includes('mastercard');
-      return { valid: true, brand: mastercard ? 'MASTERCARD' : 'VISA', last4: mastercard ? '5454' : '4242' };
+      // The storefront's stub SDK adds the card's last 4 as `last4_NNNN`.
+      const last4 = /(?:^|_)last4_(\d{4})(?=_|$)/.exec(paymentToken)?.[1];
+      return { valid: true, brand: mastercard ? 'MASTERCARD' : 'VISA', last4: last4 ?? (mastercard ? '5454' : '4242') };
     },
     async authorize(request, signal) {
       authorizations.push(request);
