@@ -81,6 +81,13 @@ function luhn(digits: string): boolean {
   return sum % 10 === 0;
 }
 
+/** Mastercard numbers start 51-55 or 2221-2720. */
+function isMastercard(digits: string): boolean {
+  const two = Number(digits.slice(0, 2));
+  const four = Number(digits.slice(0, 4));
+  return (two >= 51 && two <= 55) || (four >= 2221 && four <= 2720);
+}
+
 /** A unique-looking token, so each attempt is distinct, as with a real SDK. */
 function token(base: string): string {
   return `${base}_${Math.random().toString(36).slice(2, 10)}`;
@@ -92,8 +99,12 @@ export const stubPaymentSdk: PaymentSdk = {
     if (Object.keys(problems).length > 0) throw new CardError(problems);
     const digits = card.number.replace(/[\s-]/g, '');
     const test = TEST_CARDS.find((c) => c.number.replace(/\s/g, '') === digits);
-    // Any other valid number is approved as a Visa.
-    return token(test?.token ?? 'tok_visa');
+    // Any other valid number is approved, as a Mastercard if it is in a
+    // Mastercard range and as a Visa otherwise.
+    const base = test?.token ?? (isMastercard(digits) ? 'tok_mastercard' : 'tok_visa');
+    // A real provider knows the card's last 4 from the token; the stub gateway
+    // reads them from this marker, so the review shows the card entered.
+    return token(`${base}_last4_${digits.slice(-4)}`);
   },
   async walletToken() {
     return token('tok_wallet');

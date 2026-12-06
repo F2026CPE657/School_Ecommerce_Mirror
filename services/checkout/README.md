@@ -75,9 +75,10 @@ The **stub payment gateway** picks its answer from the payment token's text (fro
 | `wallet` | OK, no brand or last4 (`null`) | authorized |
 | anything else (e.g. `tok_visa`) | OK, Visa ending 4242 | authorized |
 
-Two test-only markers combine with any token above (used by the FQT driver, `fqt/`):
+Three markers combine with any token above (`delay` and `void_fails_once` are test-only, used by the FQT driver, `fqt/`):
 
 - `delay_<n>s` (e.g. `tok_visa_delay_8s`): authorize waits n seconds before answering, like a slow gateway. Past `PAYMENT_GATEWAY_TIMEOUT_MS` it times out as usual.
+- `last4_NNNN` (e.g. `tok_decline_insufficient_funds_last4_9995`): the payment step shows the card as ending NNNN instead of 4242 or 5454. The storefront's stub SDK (`services/web/src/payment-sdk.ts`) adds it with the last 4 of the card entered, so the review page shows that card.
 - `void_fails_once` (e.g. `tok_visa_void_fails_once`): the first void of that authorization fails with `502` (a cancellation through CHK-INT-01 answers `502 PAYMENT_GATEWAY_UNAVAILABLE` and changes nothing; a void after a failed placement is only logged). The next void is accepted, as if the gateway came back.
 
 ## Configuration
